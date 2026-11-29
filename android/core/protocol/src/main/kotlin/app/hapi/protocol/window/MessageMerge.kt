@@ -92,7 +92,14 @@ object MessageMerge {
                     var updated = message
                     val preservedStatus = optimisticStatusByLocalId[localId]
                     if (preservedStatus != null && message.status == null) {
-                        updated = updated.copy(status = preservedStatus)
+                        val shouldCarry = when (preservedStatus) {
+                            MessageStatus.Failed -> false
+                            MessageStatus.Queued, MessageStatus.Sending -> message.invokedAtOrNull == null
+                            MessageStatus.Sent, MessageStatus.Indeterminate -> true
+                        }
+                        if (shouldCarry) {
+                            updated = updated.copy(status = preservedStatus)
+                        }
                     }
                     if (optimisticInvokedAtByLocalId.containsKey(localId) && message.invokedAtOrNull == null) {
                         val optimisticInvokedAt = optimisticInvokedAtByLocalId[localId]

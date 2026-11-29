@@ -793,7 +793,7 @@ public final class ChatInteractor {
             guard let self else { return }
             let store = await self.windowController()
             let row = await store.state.messages
-                .first { $0.localId == localId && $0.status == .failed }
+                .first { $0.isOptimistic && $0.localId == localId && $0.status == .failed }
             guard let row, let payload = Self.sendPayload(of: row) else {
                 self.isSending = false
                 return

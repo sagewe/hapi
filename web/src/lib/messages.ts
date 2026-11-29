@@ -142,12 +142,13 @@ export function mergeMessages(existing: DecryptedMessage[], incoming: DecryptedM
                 const update: Partial<DecryptedMessage> = {}
                 if (optimisticStatusByLocalId.has(msg.localId) && !msg.status) {
                     const optimisticStatus = optimisticStatusByLocalId.get(msg.localId)
-                    // Don't carry an optimistic 'queued' status onto a server message
-                    // the CLI has already consumed (invokedAt set). This happens when a
-                    // message is delivered immediately — e.g. steered into the active
-                    // turn — so its server echo arrives pre-invoked; inheriting 'queued'
-                    // would pin the queued clock on an already-delivered message.
-                    if (optimisticStatus !== 'queued' || msg.invokedAt == null) {
+                    // Don't carry 'failed' onto an authoritative server echo
+                    // (its presence proves delivery), and don't carry 'queued'/'sending'
+                    // onto a server message the CLI has already consumed (invokedAt set).
+                    if (
+                        optimisticStatus !== 'failed'
+                        && ((optimisticStatus !== 'queued' && optimisticStatus !== 'sending') || msg.invokedAt == null)
+                    ) {
                         update.status = optimisticStatus
                     }
                 }

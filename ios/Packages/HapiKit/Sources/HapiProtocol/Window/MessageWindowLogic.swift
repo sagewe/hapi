@@ -672,6 +672,12 @@ public enum MessageWindowLogic {
             if message.localId != localId || message.status == status {
                 return message
             }
+            // A non-optimistic row has already been echoed and persisted by the
+            // server (`id != localId`): never regress it back to `.failed` when
+            // the HTTP POST response drops or times out late.
+            if !message.isOptimistic && status == .failed {
+                return message
+            }
             changed = true
             return message.withStatus(status)
         }
@@ -831,6 +837,9 @@ public enum MessageWindowLogic {
         persisted: PersistedMessageWindow
     ) -> MessageWindowState {
         let restored = persisted.messages.map { message -> WindowMessage in
+            if !message.isOptimistic && message.status == .failed {
+                return message.withStatus(message.hasExplicitNullInvokedAt ? .queued : .sent)
+            }
             guard message.status == .sending else { return message }
             return message.withStatus(message.hasExplicitNullInvokedAt ? .queued : .sent)
         }

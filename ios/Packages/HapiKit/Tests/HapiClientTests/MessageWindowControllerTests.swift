@@ -877,6 +877,58 @@ struct MessageWindowControllerTests {
         #expect(state.newestPosition == nil)
         #expect(state.oldestPosition == MessagePosition(at: 1000, seq: 1))
     }
+
+    // MARK: - Delivered server echo vs failed POST race
+
+    @Test func latePostFailureDoesNotMarkAlreadyEchoedServerRowAsFailed() {
+        var state = MessageWindowLogic.createState(sessionId: "session-a")
+        let optimistic = buildOptimisticMessage(localId: "local-img-1", text: "", createdAt: 1000, status: .sending)
+        state = MessageWindowLogic.appendOptimistic(state, message: optimistic)
+
+        // Server persists and echoes the message over SSE before the HTTP POST response drops/times out.
+        let echoed = WindowMessage(
+            id: "srv-uuid-1",
+            seq: 906,
+            localId: "local-img-1",
+            content: optimistic.content,
+            createdAt: 1001,
+            invokedAt: .number(1001),
+            status: nil
+        )
+        state = MessageWindowLogic.ingestIncoming(state, incoming: [echoed])
+        #expect(state.messages.count == 1)
+        #expect(state.messages[0].id == "srv-uuid-1")
+        #expect(state.messages[0].status == nil)
+
+        // Late HTTP POST error/timeout fires updateStatus(.failed): must NOT regress server row.
+        state = MessageWindowLogic.updateStatus(state, localId: "local-img-1", status: .failed)
+        #expect(state.messages.count == 1)
+        #expect(state.messages[0].id == "srv-uuid-1")
+        #expect(state.messages[0].status == nil)
+    }
+
+    @Test func serverEchoClearsFailedStatusFromOptimisticRow() {
+        var state = MessageWindowLogic.createState(sessionId: "session-a")
+        let optimistic = buildOptimisticMessage(localId: "local-img-2", text: "", createdAt: 2000, status: .sending)
+        state = MessageWindowLogic.appendOptimistic(state, message: optimistic)
+        state = MessageWindowLogic.updateStatus(state, localId: "local-img-2", status: .failed)
+        #expect(state.messages.first?.status == .failed)
+
+        // Server echo arrives via SSE or tail sync proving the message actually landed.
+        let echoed = WindowMessage(
+            id: "srv-uuid-2",
+            seq: 907,
+            localId: "local-img-2",
+            content: optimistic.content,
+            createdAt: 2001,
+            invokedAt: .number(2001),
+            status: nil
+        )
+        state = MessageWindowLogic.ingestIncoming(state, incoming: [echoed])
+        #expect(state.messages.count == 1)
+        #expect(state.messages[0].id == "srv-uuid-2")
+        #expect(state.messages[0].status == nil)
+    }
 }
 
 // MARK: - Gated transport

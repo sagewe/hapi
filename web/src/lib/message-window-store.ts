@@ -324,6 +324,13 @@ function hydrateState(sessionId: string): InternalState | null {
             return null
         }
         const restoreMessage = (message: DecryptedMessage): DecryptedMessage => {
+            const isOptimistic = Boolean(message.localId && message.id === message.localId)
+            if (!isOptimistic && message.status === 'failed') {
+                return {
+                    ...message,
+                    status: message.invokedAt === null ? 'queued' : 'sent'
+                }
+            }
             if (message.status !== 'sending') {
                 return message
             }
@@ -2047,6 +2054,8 @@ export function updateMessageStatus(sessionId: string, localId: string, status: 
         let changed = false
         const messages = previous.messages.map((message) => {
             if (message.localId !== localId || message.status === status) return message
+            const isOptimistic = Boolean(message.localId && message.id === message.localId)
+            if (!isOptimistic && status === 'failed') return message
             changed = true
             return { ...message, status }
         })

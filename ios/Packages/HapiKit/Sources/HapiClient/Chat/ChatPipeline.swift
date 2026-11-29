@@ -94,7 +94,8 @@ public actor ChatPipeline {
             // {status}` directly — `normalize.ts` copies `message.status`).
             // Cache correctness holds: a status change allocates a new row
             // instance, which invalidates the memo entry above.
-            if let status = row.status {
+            if let status = row.status,
+               row.isOptimistic || status != .failed {
                 next?.status = status.rawValue
             }
             next = Self.stripSummaryContent(next)

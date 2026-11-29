@@ -571,6 +571,8 @@ object MessageWindowLogic {
         val messages = previous.messages.map { message ->
             if (message.localId != localId || message.status == status) {
                 message
+            } else if (!message.isOptimistic && status == MessageStatus.Failed) {
+                message
             } else {
                 changed = true
                 message.copy(status = status)
@@ -715,7 +717,11 @@ object MessageWindowLogic {
      */
     fun hydrate(sessionId: String, persisted: PersistedMessageWindow): MessageWindowState {
         val restored = persisted.messages.map { message ->
-            if (message.status != MessageStatus.Sending) {
+            if (!message.isOptimistic && message.status == MessageStatus.Failed) {
+                message.copy(
+                    status = if (message.wire.hasExplicitNullInvokedAt) MessageStatus.Queued else MessageStatus.Sent,
+                )
+            } else if (message.status != MessageStatus.Sending) {
                 message
             } else {
                 message.copy(

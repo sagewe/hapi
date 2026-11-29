@@ -120,7 +120,22 @@ public enum MessageMerge {
                     guard let localId = message.localId else { return message }
                     var updated = message
                     if let preservedStatus = optimisticStatusByLocalId[localId], message.status == nil {
-                        updated = updated.withStatus(preservedStatus)
+                        // A stored server row with matching `localId` proves delivery:
+                        // never inherit `.failed` from an optimistic row whose HTTP
+                        // response dropped/timed out, and don't inherit `.queued` or
+                        // `.sending` onto an already-invoked server row.
+                        let shouldCarry: Bool
+                        switch preservedStatus {
+                        case .failed:
+                            shouldCarry = false
+                        case .queued, .sending:
+                            shouldCarry = message.invokedAtNumber == nil
+                        case .sent, .indeterminate:
+                            shouldCarry = true
+                        }
+                        if shouldCarry {
+                            updated = updated.withStatus(preservedStatus)
+                        }
                     }
                     if message.invokedAtNumber == nil,
                        let recorded = optimisticInvokedAtByLocalId[localId],
