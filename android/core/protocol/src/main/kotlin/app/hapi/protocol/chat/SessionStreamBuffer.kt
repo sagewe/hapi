@@ -42,19 +42,23 @@ data class LiveStreamSegment(
     fun toNormalizedAgent(): NormalizedMessage.Agent? {
         val content = buildList<NormalizedAgentContent> {
             if (thinking.isNotEmpty()) {
+                val streamId = if (hasExplicitSegmentId) "seg:$segmentId:thinking" else "stream:$turnId:thinking"
                 add(
                     NormalizedAgentContent.Reasoning(
                         text = thinking,
                         uuid = "stream:$turnId:$segmentId:thinking",
+                        streamId = streamId,
                         parentUUID = null,
                     ),
                 )
             }
             if (text.isNotEmpty()) {
+                val streamId = if (hasExplicitSegmentId) "seg:$segmentId:text" else "stream:$turnId:text"
                 add(
                     NormalizedAgentContent.Text(
                         text = text,
                         uuid = "stream:$turnId:$segmentId:text",
+                        streamId = streamId,
                         parentUUID = null,
                     ),
                 )

@@ -273,6 +273,17 @@ public final class ChatInteractor {
         liveStreamOverlay.applying(to: messagesIncludingVoicePreview(messages))
     }
 
+    /// Safety-net hook invoked when the owning model observes session `thinking`
+    /// transitioning `true -> false`: clears any lingering overlay segments in
+    /// case `/stream` missed a `turn_done` frame over flaky mobile networks.
+    public func noteSessionThinking(_ thinking: Bool) {
+        let wasThinking = lastObservedThinking
+        lastObservedThinking = thinking
+        if wasThinking && !thinking && liveStreamOverlay.handleThinkingEnded() {
+            onDirectSendsChanged?()
+        }
+    }
+
     // MARK: Wiring
 
     private let api: APIClient
@@ -291,6 +302,7 @@ public final class ChatInteractor {
     @ObservationIgnored private var streamClient: SessionStreamClient?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var liveStreamOverlay = LiveStreamOverlay()
+    @ObservationIgnored private var lastObservedThinking = false
     @ObservationIgnored private var draftTask: Task<Void, Never>?
     @ObservationIgnored private var isActive = false
 
@@ -403,6 +415,7 @@ public final class ChatInteractor {
         cancelVoiceSend()
         guard isActive else { return }
         isActive = false
+        lastObservedThinking = false
         stopLiveStream()
         pendingSteerLocalIds.removeAll()
         statesTask?.cancel()

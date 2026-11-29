@@ -450,6 +450,7 @@ export function useSessionStream(options: {
         cancelScheduledFlush()
         const segments = Array.from(segmentsRef.current.values(), (seg) => ({ ...seg }))
         const isConnected = isConnectedRef.current
+        const preExistingStreamingSegmentIds = Array.from(preExistingStreamingSegmentIdsRef.current)
         const activeSessionId = sessionIdRef.current
         setSnapshotState((previous) => {
             if (
@@ -457,10 +458,14 @@ export function useSessionStream(options: {
                 && segments.length === 0
                 && previous.snapshot.segments.length === 0
                 && previous.snapshot.isConnected === isConnected
+                && (previous.snapshot.preExistingStreamingSegmentIds?.length ?? 0) === preExistingStreamingSegmentIds.length
             ) {
                 return previous
             }
-            return { sessionId: activeSessionId, snapshot: { segments, isConnected } }
+            return {
+                sessionId: activeSessionId,
+                snapshot: { segments, isConnected, preExistingStreamingSegmentIds }
+            }
         })
     }
 

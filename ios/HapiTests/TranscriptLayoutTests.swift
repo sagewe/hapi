@@ -389,4 +389,34 @@ final class TranscriptLayoutTests: XCTestCase {
         let cell = try XCTUnwrap(view.visibleCells.first { $0.accessibilityIdentifier == anchor.id })
         XCTAssertEqual(cell.frame.height, driver.rows[index].height + 90, accuracy: 1)
     }
+
+    func testSelfSizingGrowthWhenNotFollowingTailShiftsSubsequentVisibleCellsWithoutOverlap() async throws {
+        let initial = (0..<20).map { Row(id: "message-\($0)", height: 80) }
+        let driver = Driver(initial)
+        let (window, view) = host(driver)
+        defer { window.isHidden = true }
+        await settle { driver.layouts.contains(0) }
+
+        // Scroll away from tail so `!followsTail` and item 6 sits near the middle of the viewport.
+        await browse(view, index: 4, inset: 0)
+        XCTAssertEqual(driver.viewport?.followsTail, false)
+
+        // Grow item 6 in-place (simulating streaming Markdown growth / self-sizing cell expansion).
+        driver.presentation.values[.init(id: "message-6", field: "expanded")] = true
+        await settle()
+        view.layoutIfNeeded()
+
+        let visibleSorted = view.visibleCells
+            .sorted { $0.frame.minY < $1.frame.minY }
+        XCTAssertGreaterThanOrEqual(visibleSorted.count, 3)
+        for idx in 0..<(visibleSorted.count - 1) {
+            let upper = visibleSorted[idx]
+            let lower = visibleSorted[idx + 1]
+            XCTAssertLessThanOrEqual(
+                upper.frame.maxY,
+                lower.frame.minY + 0.5,
+                "Visible cells overlapped after self-sizing growth: \(upper.accessibilityIdentifier ?? "?")=\(upper.frame) vs \(lower.accessibilityIdentifier ?? "?")=\(lower.frame)"
+            )
+        }
+    }
 }

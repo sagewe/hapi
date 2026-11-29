@@ -309,7 +309,33 @@ final class TranscriptLayout: UICollectionViewLayout {
         geometryCache?.heights[ids[index]] = height
         if anchorHeightEstimate?.id == ids[index] { anchorHeightEstimate = nil }
         dirtyFromIndex = min(dirtyFromIndex ?? index, index)
-        context.invalidateItems(at: [preferredAttributes.indexPath])
+        var invalidated: [IndexPath] = [preferredAttributes.indexPath]
+        let validItemCount = view.numberOfSections > 0
+            ? min(ids.count, view.numberOfItems(inSection: 0))
+            : 0
+        if abs(delta) > 0.5, index + 1 < validItemCount {
+            // Every row after `index` shifts vertically by `delta`. UIKit only
+            // re-queries attributes for indexPaths listed in `invalidateItems(at:)`;
+            // omitting shifted visible/prefetched rows leaves them at stale `y`
+            // origins and causes physical cell overlap when `!followsTail`.
+            var seen = Set<Int>([index])
+            for ip in view.indexPathsForVisibleItems where ip.section == 0 && ip.item > index && ip.item < validItemCount {
+                if seen.insert(ip.item).inserted {
+                    invalidated.append(ip)
+                }
+            }
+            let prefetchBottom = view.contentOffset.y + view.bounds.height * 2
+            for nextIndex in (index + 1)..<validItemCount {
+                let nextFrame = frames[nextIndex]
+                let minY = min(nextFrame.minY, nextFrame.minY + delta)
+                if minY > prefetchBottom { break }
+                if seen.insert(nextIndex).inserted {
+                    invalidated.append(IndexPath(item: nextIndex, section: 0))
+                }
+            }
+            context.contentSizeAdjustment = CGSize(width: 0, height: delta)
+        }
+        context.invalidateItems(at: invalidated)
         let viewportTop = view.contentOffset.y + view.adjustedContentInset.top
         if followsTail || currentFrame.maxY <= viewportTop {
             context.contentOffsetAdjustment.y += delta

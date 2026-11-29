@@ -8,6 +8,9 @@ public enum SessionStreamEvent: Equatable, Sendable {
     case connected
     case textDelta(turnId: String, segmentId: String?, delta: String)
     case thinkingDelta(turnId: String, segmentId: String?, delta: String)
+    case toolUse(turnId: String?)
+    case toolResult(turnId: String?)
+    case assistantMessage(turnId: String?)
     case turnDone(turnId: String, aborted: Bool)
     case error(turnId: String?, message: String, resync: Bool)
     case other(type: String)
@@ -29,16 +32,21 @@ extension SessionStreamEvent: Decodable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let type = try c.decode(String.self, forKey: .type)
-        func decodeTurnId() -> String {
-            (try? c.decodeIfPresent(String.self, forKey: .turnId))
+        func decodeOptionalTurnId() -> String? {
+            let raw = (try? c.decodeIfPresent(String.self, forKey: .turnId))
                 ?? (try? c.decodeIfPresent(String.self, forKey: .turn_id))
-                ?? ""
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmed?.isEmpty == false) ? trimmed : nil
+        }
+        func decodeTurnId() -> String {
+            decodeOptionalTurnId() ?? ""
         }
         func decodeSegmentId() -> String? {
             let raw = (try? c.decodeIfPresent(String.self, forKey: .segmentId))
                 ?? (try? c.decodeIfPresent(String.self, forKey: .segment_id))
-            guard let raw, !raw.isEmpty else { return nil }
-            return raw
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let trimmed, !trimmed.isEmpty else { return nil }
+            return trimmed
         }
 
         switch type {
@@ -50,12 +58,17 @@ extension SessionStreamEvent: Decodable {
         case "thinking_delta":
             let delta = try c.decodeIfPresent(String.self, forKey: .delta) ?? ""
             self = .thinkingDelta(turnId: decodeTurnId(), segmentId: decodeSegmentId(), delta: delta)
+        case "tool_use":
+            self = .toolUse(turnId: decodeOptionalTurnId())
+        case "tool_result":
+            self = .toolResult(turnId: decodeOptionalTurnId())
+        case "assistant_message":
+            self = .assistantMessage(turnId: decodeOptionalTurnId())
         case "turn_done":
             let aborted = try c.decodeIfPresent(Bool.self, forKey: .aborted) ?? false
             self = .turnDone(turnId: decodeTurnId(), aborted: aborted)
         case "error":
-            let turnId = (try? c.decodeIfPresent(String.self, forKey: .turnId))
-                ?? (try? c.decodeIfPresent(String.self, forKey: .turn_id))
+            let turnId = decodeOptionalTurnId()
             let message = (try? c.decodeIfPresent(String.self, forKey: .message)) ?? "Stream error"
             let resync = (try? c.decodeIfPresent(Bool.self, forKey: .resync)) ?? false
             self = .error(turnId: turnId, message: message, resync: resync)

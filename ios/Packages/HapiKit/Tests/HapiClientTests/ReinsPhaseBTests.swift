@@ -52,7 +52,7 @@ struct ReinsPhaseBTests {
 
     // MARK: - 2. /v1/sessions/{id}/stream decoding & LiveStreamOverlay reconciliation
 
-    @Test("SessionStreamEvent decodes connected, thinking_delta, text_delta, turn_done, error, and unknown")
+    @Test("SessionStreamEvent decodes connected, thinking_delta, text_delta, tool/assistant boundaries, turn_done, error, and unknown")
     func sessionStreamEventDecoding() throws {
         let samples: [(String, SessionStreamEvent)] = [
             (#"{"type":"connected"}"#, .connected),
@@ -60,11 +60,14 @@ struct ReinsPhaseBTests {
              .thinkingDelta(turnId: "t1", segmentId: "seg-1", delta: "plan...")),
             (#"{"type":"text_delta","turnId":"t1","segmentId":"seg-2","delta":"Hello"}"#,
              .textDelta(turnId: "t1", segmentId: "seg-2", delta: "Hello")),
+            (#"{"type":"tool_use","turnId":"t1","id":"call-1"}"#, .toolUse(turnId: "t1")),
+            (#"{"type":"tool_result","turnId":"t1","id":"call-1"}"#, .toolResult(turnId: "t1")),
+            (#"{"type":"assistant_message","turnId":"t1","text":"done"}"#, .assistantMessage(turnId: "t1")),
             (#"{"type":"turn_done","turnId":"t1","aborted":false}"#,
              .turnDone(turnId: "t1", aborted: false)),
             (#"{"type":"error","turnId":"t1","message":"lagged","resync":true}"#,
              .error(turnId: "t1", message: "lagged", resync: true)),
-            (#"{"type":"tool_use","id":"call-1"}"#, .other(type: "tool_use")),
+            (#"{"type":"future_event","x":1}"#, .other(type: "future_event")),
         ]
         for (raw, expected) in samples {
             let decoded = try HapiJSON.decoder.decode(SessionStreamEvent.self, from: Data(raw.utf8))
@@ -72,7 +75,7 @@ struct ReinsPhaseBTests {
         }
     }
 
-    @Test("LiveStreamOverlay accumulates deltas, suppresses Phase A streaming duplicate, and hands off on seal / turn_done")
+    @Test("LiveStreamOverlay updates Phase A rows in-place, preserves chronological order, and hands off on seal / turn_done")
     func liveStreamOverlayReconciliation() throws {
         var overlay = LiveStreamOverlay()
         let c0 = overlay.apply(.connected, now: 1000)
@@ -86,7 +89,7 @@ struct ReinsPhaseBTests {
         let c4 = overlay.apply(.event(.textDelta(turnId: "t1", segmentId: "seg-2", delta: "world")), now: 1004)
         #expect(c4)
 
-        // Phase A streaming upsert for seg-2 arrives with shorter prefix -> suppressed (no duplicate bubble!)
+        // Phase A streaming upsert for seg-2 arrives with shorter prefix -> updated IN PLACE at seq 5 (no relocation!)
         let streamingRow = try makeStoredRow(
             id: "msg-seg-2",
             seq: 5,
@@ -94,10 +97,12 @@ struct ReinsPhaseBTests {
             meta: ["streaming": .bool(true), "segmentId": .string("seg-2")]
         )
         let projected = overlay.applying(to: [streamingRow])
-        // Expect 2 synthetic stream rows (seg-1 thinking, seg-2 text) and 0 duplicate msg-seg-2
+        // Expect msg-seg-2 updated in-place at index 0 with "Hello world" + unpersisted seg-1 appended at index 1
         #expect(projected.count == 2)
-        #expect(projected.contains { $0.id == "msg-seg-2" } == false)
-        #expect(projected.last?.id == "stream:t1:seg-2")
+        #expect(projected[0].id == "msg-seg-2")
+        #expect(projected[0].seq == 5)
+        #expect(extractFirstBlockText(projected[0]) == "Hello world")
+        #expect(projected[1].id == "stream:seg:seg-1:thinking")
 
         // Sealed message for seg-2 lands -> overlay drops seg-2 cleanly, leaving sealed row + seg-1
         let sealedRow = try makeStoredRow(
@@ -111,7 +116,7 @@ struct ReinsPhaseBTests {
         let afterSeal = overlay.applying(to: [sealedRow])
         #expect(afterSeal.count == 2)
         #expect(afterSeal.contains { $0.id == "msg-seg-2" })
-        #expect(afterSeal.contains { $0.id == "stream:t1:seg-2" } == false)
+        #expect(afterSeal.contains { $0.id == "stream:seg:seg-2:text" } == false)
 
         // Late delta for already-sealed seg-2 is ignored
         let lateDelta = overlay.apply(.event(.textDelta(turnId: "t1", segmentId: "seg-2", delta: "!")), now: 1005)
@@ -122,6 +127,156 @@ struct ReinsPhaseBTests {
         #expect(doneChanged)
         #expect(overlay.hasActiveContent == false)
         #expect(overlay.applying(to: [sealedRow]).count == 1)
+    }
+
+    @Test("LiveStreamOverlay updates streaming row in place without moving it past later tool rows")
+    func liveStreamOverlayInPlacePreservesOrderBeforeLaterTools() throws {
+        var overlay = LiveStreamOverlay()
+        _ = overlay.apply(.connected, now: 1000)
+        _ = overlay.apply(.event(.textDelta(turnId: "t1", segmentId: "seg-prose", delta: "Uploading to TestFlight...")), now: 1001)
+
+        let streamingText = try makeStoredRow(
+            id: "msg-prose",
+            seq: 10,
+            text: "Uploading",
+            meta: ["streaming": .bool(true), "segmentId": .string("seg-prose")]
+        )
+        let laterTool = WindowMessage(
+            id: "msg-tool-11",
+            seq: 11,
+            content: .object([
+                "role": .string("agent"),
+                "content": .object([
+                    "type": .string("output"),
+                    "data": .object([
+                        "type": .string("user"),
+                        "message": .object([
+                            "role": .string("user"),
+                            "content": .array([
+                                .object([
+                                    "type": .string("tool_result"),
+                                    "tool_use_id": .string("call-1"),
+                                    "content": .string("ok"),
+                                    "is_error": .bool(false),
+                                ])
+                            ]),
+                        ]),
+                    ]),
+                ]),
+            ]),
+            createdAt: 1002,
+            invokedAt: .number(1002)
+        )
+
+        let projected = overlay.applying(to: [streamingText, laterTool])
+        #expect(projected.count == 2)
+        #expect(projected[0].id == "msg-prose")
+        #expect(projected[0].seq == 10)
+        #expect(projected[1].id == "msg-tool-11")
+        #expect(projected[1].seq == 11)
+    }
+
+    @Test("LiveStreamOverlay immediately suppresses duplicate overlay when sealed row arrives before reconcile()")
+    func liveStreamOverlayZeroRaceSuppressesBeforeReconcile() throws {
+        var overlay = LiveStreamOverlay()
+        _ = overlay.apply(.connected, now: 1000)
+        _ = overlay.apply(.event(.textDelta(turnId: "t1", segmentId: "seg-race", delta: "Final answer")), now: 1001)
+
+        // Simulate ChatModel calling applying(to:) with sealed row BEFORE ChatInteractor calls reconcile(with:).
+        let sealedRow = try makeStoredRow(
+            id: "msg-race",
+            seq: 12,
+            text: "Final answer",
+            meta: ["segmentId": .string("seg-race")]
+        )
+        let projected = overlay.applying(to: [sealedRow])
+        #expect(projected.count == 1)
+        #expect(projected[0].id == "msg-race")
+    }
+
+    @Test("LiveStreamOverlay prunes unsegmented deltas on tool boundaries and persisted assistant coverage")
+    func liveStreamOverlayUnsegmentedToolBoundaryCleanup() throws {
+        var overlay = LiveStreamOverlay()
+        _ = overlay.apply(.connected, now: 1000)
+        _ = overlay.apply(.event(.textDelta(turnId: "t1", segmentId: nil, delta: "Step 1")), now: 1001)
+        _ = overlay.apply(.event(.toolUse(turnId: "t1")), now: 1002)
+
+        // Persisted Step 1 message lands -> applying & reconcile drop unsegmented Step 1.
+        let persistedStep1 = try makeStoredRow(id: "m1", seq: 1, text: "Step 1", meta: [:])
+        let projected1 = overlay.applying(to: [persistedStep1])
+        #expect(projected1.count == 1)
+        #expect(projected1[0].id == "m1")
+
+        // Next unsegmented delta starts fresh ("Step 2"), NOT "Step 1Step 2".
+        _ = overlay.apply(.event(.textDelta(turnId: "t1", segmentId: nil, delta: "Step 2")), now: 1003, persistedMessages: [persistedStep1])
+        let projected2 = overlay.applying(to: [persistedStep1])
+        #expect(projected2.count == 2)
+        #expect(extractFirstBlockText(projected2[1]) == "Step 2")
+
+        // Safety-net handleThinkingEnded clears lingering segments while keeping SSE connected.
+        let cleared = overlay.handleThinkingEnded()
+        #expect(cleared)
+        #expect(overlay.isConnected)
+        #expect(overlay.hasActiveContent == false)
+    }
+
+    @Test("Stable streamId keeps ChatBlock.id constant across live overlay, Phase A upsert, and sealed message")
+    func stableStreamIdAcrossLivePhaseAAndSealed() async throws {
+        var overlay = LiveStreamOverlay()
+        _ = overlay.apply(.connected, now: 1000)
+        _ = overlay.apply(.event(.textDelta(turnId: "t1", segmentId: "seg-stable", delta: "Hello")), now: 1001)
+
+        let pipeline = ChatPipeline()
+
+        // 1. Live overlay before Phase A lands
+        let liveBlocks = await pipeline.run(messages: overlay.applying(to: []), agentState: nil, hasMoreMessages: false)
+        #expect(liveBlocks.count == 1)
+        let liveId = visibleBlockId(liveBlocks[0])
+        #expect(liveId == "seg:seg-stable:text")
+
+        // 2. Phase A streaming upsert merged in-place
+        let phaseA = try makeStoredRow(
+            id: "uuid-99",
+            seq: 20,
+            text: "Hello",
+            meta: ["streaming": .bool(true), "segmentId": .string("seg-stable")]
+        )
+        _ = overlay.apply(.event(.textDelta(turnId: "t1", segmentId: "seg-stable", delta: " world")), now: 1002)
+        let phaseABlocks = await pipeline.run(messages: overlay.applying(to: [phaseA]), agentState: nil, hasMoreMessages: false)
+        #expect(phaseABlocks.count == 1)
+        #expect(visibleBlockId(phaseABlocks[0]) == liveId)
+
+        // 3. Sealed stored row
+        let sealed = try makeStoredRow(
+            id: "uuid-99",
+            seq: 20,
+            text: "Hello world",
+            meta: ["segmentId": .string("seg-stable")]
+        )
+        _ = overlay.reconcile(with: [sealed])
+        let sealedBlocks = await pipeline.run(messages: overlay.applying(to: [sealed]), agentState: nil, hasMoreMessages: false)
+        #expect(sealedBlocks.count == 1)
+        #expect(visibleBlockId(sealedBlocks[0]) == liveId)
+    }
+
+    private func extractFirstBlockText(_ row: WindowMessage) -> String? {
+        guard case .object(let envelope) = row.content,
+              case .object(let inner) = envelope["content"],
+              case .object(let data) = inner["data"],
+              case .object(let message) = data["message"],
+              case .array(let blocks) = message["content"],
+              case .object(let first) = blocks.first,
+              case .string(let text) = first["text"] else {
+            return nil
+        }
+        return text
+    }
+
+    private func visibleBlockId(_ block: VisibleChatBlock) -> String {
+        switch block {
+        case .block(let b): return b.id
+        case .toolGroup(let g): return g.id
+        }
     }
 
     @Test("LiveStreamOverlay protects mid-turn pre-existing segments from fast bursts while streaming new segments at 60fps")
@@ -159,9 +314,9 @@ struct ReinsPhaseBTests {
         )
         let projected = overlay.applying(to: [preExistingRow, newSegmentPhaseA])
         #expect(projected.count == 2)
-        #expect(projected.contains { $0.id == "msg-mid" })
-        #expect(projected.contains { $0.id == "msg-new" } == false)
-        #expect(projected.contains { $0.id == "stream:t1:seg-new" })
+        #expect(projected[0].id == "msg-mid")
+        #expect(projected[1].id == "msg-new")
+        #expect(extractFirstBlockText(projected[1]) == "Fresh 60fps")
 
         // Sealing seg-mid clears it from preExistingStreamingSegmentIds.
         let sealedMid = try makeStoredRow(

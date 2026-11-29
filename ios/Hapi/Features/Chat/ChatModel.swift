@@ -1061,6 +1061,10 @@ final class ChatModel {
             guard !Task.isCancelled, self.chat === chat else { return }
             self.followsTail = true
             self.isAwayFromBottom = false
+            if !self.heldExecutionIDs.isEmpty {
+                self.heldExecutionIDs = []
+                self.rebuildMessageRows()
+            }
             self.jumpToLatestToken += 1
         }
     }
@@ -1170,14 +1174,17 @@ final class ChatModel {
     ) {
         guard !chat.isRemoved else { return }
         let running = detail?.thinking ?? summary?.thinking ?? false
+        let bgCount = detail?.backgroundTaskCount ?? summary?.backgroundTaskCount ?? 0
+        let executionRunning = running || bgCount > 0
+        interactor.noteSessionThinking(running)
         responseFeedbackBase = initialResponseState(visible, isSending: false, isRunning: running,
             isActive: detail?.active ?? summary?.active ?? false,
             activeTurnStartedAt: detail?.activeTurnStartedAt,
             completedRounds: completionEvidence, isHydrating: window.isSyncingTail)
-        let processChanged = executionTimings != timingEvidence || executionCompletedRounds != completionEvidence || executionIsRunning != running || hasMore != window.hasMore
+        let processChanged = executionTimings != timingEvidence || executionCompletedRounds != completionEvidence || executionIsRunning != executionRunning || hasMore != window.hasMore
         executionCompletedRounds = completionEvidence
         executionTimings = timingEvidence
-        executionIsRunning = running
+        executionIsRunning = executionRunning
         hasMore = window.hasMore
         if let previousEpoch = lastEpoch, let epoch = window.epoch, previousEpoch != epoch {
             cancelHistory()
@@ -1198,8 +1205,9 @@ final class ChatModel {
             blockIndexByID = nav.blockIndexByID
             blockToUserTurnIndex = nav.blockToUserTurnIndex
             blockToRailIndex = nav.blockToRailIndex
-            presentationState.prune(to: prepared.liveIDs.union(executionGroups.map(\.id)))
-            heldExecutionIDs.formIntersection(prepared.liveIDs)
+            let liveAndGroupIDs = prepared.liveIDs.union(executionGroups.map(\.id))
+            presentationState.prune(to: liveAndGroupIDs)
+            heldExecutionIDs.formIntersection(liveAndGroupIDs)
         }
         if prepared.navigation != nil || processChanged { rebuildMessageRows() }
 
@@ -1242,7 +1250,14 @@ final class ChatModel {
 
     private func holdVisibleExecutionContent() {
         for row in messageRows {
-            if case .message(let block, _, _) = row.kind { heldExecutionIDs.insert(block.stableId) }
+            switch row.kind {
+            case .message(let block, _, _):
+                heldExecutionIDs.insert(block.stableId)
+            case .group(let presentation):
+                heldExecutionIDs.insert(presentation.id)
+            default:
+                break
+            }
         }
     }
 
@@ -1251,7 +1266,7 @@ final class ChatModel {
         let displayed = highlightedBlockID == nil
             ? buildExecutionProcessBlocks(blocks, completedRounds: executionCompletedRounds,
                 isRunning: executionIsRunning, hasMoreMessages: hasMore, roundTimings: executionTimings,
-                keepVisibleIds: [], previousGroups: executionGroups)
+                keepVisibleIds: heldExecutionIDs, previousGroups: executionGroups)
             : blocks
         let activeReasoningID: String? = {
             guard executionIsRunning else { return nil }

@@ -286,7 +286,7 @@ export function adaptV1Session(raw: unknown): Session {
         pendingRequestsCount: pendingCount,
         pendingRequestKinds: pendingKinds,
         pendingRequests: pendingRequestsVec,
-        backgroundTaskCount: 0,
+        backgroundTaskCount: Array.isArray(agentState.backgroundTasks) ? agentState.backgroundTasks.length : 0,
         futureScheduledMessageCount: 0,
         nextScheduledAt: null,
         agentState,

@@ -174,17 +174,46 @@ public struct DecryptedMessage: Codable, Equatable, Sendable {
                 if let meta, meta != .null { envelope["meta"] = meta }
                 return .object(envelope)
             }
+            let rawSegmentId = meta?.objectValue?["segmentId"]?.stringValue
+                ?? meta?.objectValue?["segment_id"]?.stringValue
+            let trimmedSegmentId = rawSegmentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let segmentId = (trimmedSegmentId?.isEmpty == false) ? trimmedSegmentId : nil
+
             var contentBlocks: [JSONValue] = []
+            var textIndex = 0
+            var thinkingIndex = 0
             for blk in blocks {
                 guard case .object(let obj) = blk, let kind = obj["type"]?.stringValue else { continue }
                 switch kind {
                 case "text":
                     if let t = obj["text"]?.stringValue {
-                        contentBlocks.append(.object(["type": .string("text"), "text": .string(t)]))
+                        var blockObj: [String: JSONValue] = [
+                            "type": .string("text"),
+                            "text": .string(t),
+                        ]
+                        if let segmentId {
+                            let streamId = textIndex == 0
+                                ? "seg:\(segmentId):text"
+                                : "seg:\(segmentId):text:\(textIndex)"
+                            blockObj["streamId"] = .string(streamId)
+                            textIndex += 1
+                        }
+                        contentBlocks.append(.object(blockObj))
                     }
                 case "thinking":
                     if let t = obj["thinking"]?.stringValue {
-                        contentBlocks.append(.object(["type": .string("thinking"), "thinking": .string(t)]))
+                        var blockObj: [String: JSONValue] = [
+                            "type": .string("thinking"),
+                            "thinking": .string(t),
+                        ]
+                        if let segmentId {
+                            let streamId = thinkingIndex == 0
+                                ? "seg:\(segmentId):thinking"
+                                : "seg:\(segmentId):thinking:\(thinkingIndex)"
+                            blockObj["streamId"] = .string(streamId)
+                            thinkingIndex += 1
+                        }
+                        contentBlocks.append(.object(blockObj))
                     }
                 case "tool_use":
                     contentBlocks.append(.object([

@@ -845,6 +845,14 @@ function finishTailSync(sessionId: string, generation: number, warning: string |
     })
 }
 
+function isStreamingRow(message: DecryptedMessage): boolean {
+    const content = message.content
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return false
+    const meta = (content as Record<string, unknown>).meta
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false
+    return (meta as Record<string, unknown>).streaming === true
+}
+
 /** A cached tool-call row that can still be enriched in place: its payload is
  *  a live `tool-call` whose merged status has not reached a terminal tier.
  *  Terminal rows are done; unknown or missing status reads as pending. */
@@ -1122,7 +1130,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                             const position = messagePosition(message)
                             if (!position || comparePosition(position, pageOldest) >= 0) return false
                             if (initialCursor && comparePosition(position, initialCursor) > 0) return false
-                            return isNonTerminalToolCallRow(message)
+                            return isNonTerminalToolCallRow(message) || isStreamingRow(message)
                         })
                         .sort((left, right) => comparePosition(
                             messagePosition(right) as MessagePosition,

@@ -23,6 +23,7 @@ import app.hapi.protocol.wire.MessagesResponse
 import app.hapi.protocol.wire.SyncEvent
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -403,7 +404,7 @@ class MessageWindowStore(
                                 val position = MessageWindowLogic.messagePosition(message)
                                 if (position == null || position >= pageOldest) return@filter false
                                 if (initialCursor != null && position > initialCursor) return@filter false
-                                isNonTerminalToolCallRow(message)
+                                isNonTerminalToolCallRow(message) || isStreamingRow(message)
                             }
                             .sortedByDescending { MessageWindowLogic.messagePosition(it)!! }
                             .take(GAP_ROW_REFRESH_LIMIT)
@@ -837,6 +838,12 @@ class MessageWindowStore(
          *  first). Live calls are a handful; the bound keeps a pathological
          *  window from fanning out requests. */
         const val GAP_ROW_REFRESH_LIMIT = 20
+    }
+
+    private fun isStreamingRow(message: WindowMessage): Boolean {
+        val envelope = message.wire.content as? JsonObject ?: return false
+        val meta = envelope["meta"] as? JsonObject ?: return false
+        return (meta["streaming"] as? JsonPrimitive)?.booleanOrNull == true
     }
 
     /** A cached tool-call row that can still be enriched in place: its

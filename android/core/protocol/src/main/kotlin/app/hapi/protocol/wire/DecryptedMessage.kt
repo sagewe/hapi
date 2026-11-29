@@ -191,16 +191,30 @@ internal object DecryptedMessageSerializer : KSerializer<DecryptedMessage> {
                     if (meta != null && meta.isNotEmpty()) put("meta", meta)
                 }
             } else {
+                val rawSegmentId = (meta?.get("segmentId")?.stringOrNull ?: meta?.get("segment_id")?.stringOrNull)?.trim()
+                val segmentId = rawSegmentId?.takeIf { it.isNotEmpty() }
+                var textIndex = 0
+                var thinkingIndex = 0
                 val contentBlocks = buildJsonArray {
                     for (blk in blocks) {
                         when (blk["type"].stringOrNull) {
                             "text" -> add(buildJsonObject {
                                 put("type", JsonPrimitive("text"))
                                 put("text", JsonPrimitive(blk["text"].stringOrNull ?: ""))
+                                if (segmentId != null) {
+                                    val sid = if (textIndex == 0) "seg:$segmentId:text" else "seg:$segmentId:text:$textIndex"
+                                    put("streamId", JsonPrimitive(sid))
+                                    textIndex += 1
+                                }
                             })
                             "thinking" -> add(buildJsonObject {
                                 put("type", JsonPrimitive("thinking"))
                                 put("thinking", JsonPrimitive(blk["thinking"].stringOrNull ?: ""))
+                                if (segmentId != null) {
+                                    val sid = if (thinkingIndex == 0) "seg:$segmentId:thinking" else "seg:$segmentId:thinking:$thinkingIndex"
+                                    put("streamId", JsonPrimitive(sid))
+                                    thinkingIndex += 1
+                                }
                             })
                             "tool_use" -> add(buildJsonObject {
                                 put("type", JsonPrimitive("tool_use"))

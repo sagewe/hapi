@@ -201,12 +201,21 @@ public struct Session: Codable, Equatable, Sendable {
             todosUpdatedAt = 0
             teamStateUpdatedAt = nil
 
-            // `pending_requests` holds the agentState object (`{ requests, completedRequests, ... }`).
+            // `pending_requests` holds the agentState object (`{ requests, completedRequests, backgroundTasks, ... }`).
             if let pendingVal = try v1.decodeIfPresent(JSONValue.self, forKey: .pending_requests),
-               case .object = pendingVal,
-               let encoded = try? JSONEncoder().encode(pendingVal) {
-                agentState = try? JSONDecoder().decode(AgentState.self, from: encoded)
+               case .object(let pendingObj) = pendingVal {
+                if let tasks = pendingObj["backgroundTasks"]?.arrayValue {
+                    backgroundTaskCount = tasks.count
+                } else {
+                    backgroundTaskCount = 0
+                }
+                if let encoded = try? JSONEncoder().encode(pendingVal) {
+                    agentState = try? JSONDecoder().decode(AgentState.self, from: encoded)
+                } else {
+                    agentState = nil
+                }
             } else {
+                backgroundTaskCount = 0
                 agentState = nil
             }
 

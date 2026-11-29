@@ -474,7 +474,7 @@ public actor MessageWindowController {
                             guard let position = MessageWindowLogic.messagePosition(message) else { return nil }
                             if position >= pageOldest { return nil }
                             if let initialCursor, position > initialCursor { return nil }
-                            guard isNonTerminalToolCallRow(message) else { return nil }
+                            guard isNonTerminalToolCallRow(message) || LiveStreamOverlay.isStreamingRow(message) else { return nil }
                             return (position, message)
                         }
                         .sorted { $0.position > $1.position }
