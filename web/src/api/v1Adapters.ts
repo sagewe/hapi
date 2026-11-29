@@ -406,12 +406,15 @@ export function adaptV1Message(raw: unknown): DecryptedMessage {
                 texts.push(blk.text)
             } else if (blk.type === 'attachment') {
                 const filename = asString(blk.filename) ?? 'attachment'
+                const previewUrl = asString(blk.previewUrl ?? blk.preview_url)
+                const path = asString(blk.path) ?? previewUrl ?? filename
                 attachments.push({
                     id: asString(blk.id) ?? '',
                     filename,
                     mimeType: asString(blk.mimeType ?? blk.mime_type) ?? 'application/octet-stream',
                     size: asNumber(blk.size) ?? 0,
-                    path: asString(blk.previewUrl ?? blk.preview_url) ?? filename
+                    path,
+                    ...(previewUrl ? { previewUrl } : {})
                 })
             }
         }

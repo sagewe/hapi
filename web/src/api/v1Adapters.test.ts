@@ -650,4 +650,44 @@ describe('v1Adapters', () => {
         }])
         expect(staleAuth.error).toContain('Authentication required')
     })
+
+    it('preserves user attachment path and previewUrl so image bubbles render thumbnails', () => {
+        const previewUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/'
+        const msg = adaptV1Message({
+            id: 'm-user-img',
+            session_id: 's1',
+            seq: 12,
+            local_id: 'loc-img-12',
+            role: 'user',
+            content_rev: 12,
+            invoked_at: 1200,
+            delivery_state: 'invoked',
+            blocks: [
+                {
+                    type: 'attachment',
+                    id: 'att-12',
+                    filename: 'photo-20261129.png',
+                    mimeType: 'image/png',
+                    size: 512000,
+                    path: '/Users/sage/myhome/uploads/123-photo-20261129.png',
+                    previewUrl
+                }
+            ],
+            meta: {},
+            created_at: 1200
+        })
+        const normalized = normalizeDecryptedMessage(msg)
+        expect(normalized?.role).toBe('user')
+        if (normalized?.role === 'user') {
+            expect(normalized.content.text).toBe('')
+            expect(normalized.content.attachments).toEqual([{
+                id: 'att-12',
+                filename: 'photo-20261129.png',
+                mimeType: 'image/png',
+                size: 512000,
+                path: '/Users/sage/myhome/uploads/123-photo-20261129.png',
+                previewUrl
+            }])
+        }
+    })
 })

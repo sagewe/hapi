@@ -121,7 +121,7 @@ public struct DecryptedMessage: Codable, Equatable, Sendable {
                     let filename = obj["filename"]?.stringValue ?? ""
                     let mimeType = obj["mimeType"]?.stringValue ?? obj["mime_type"]?.stringValue ?? "application/octet-stream"
                     let size = obj["size"]?.numberValue ?? 0
-                    let path = obj["previewUrl"]?.stringValue ?? obj["preview_url"]?.stringValue ?? filename
+                    let path = obj["path"]?.stringValue ?? obj["previewUrl"]?.stringValue ?? obj["preview_url"]?.stringValue ?? filename
                     var attObj: [String: JSONValue] = [
                         "id": .string(attId),
                         "filename": .string(filename),

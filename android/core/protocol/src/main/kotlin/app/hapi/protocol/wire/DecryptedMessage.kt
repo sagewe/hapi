@@ -147,12 +147,13 @@ internal object DecryptedMessageSerializer : KSerializer<DecryptedMessage> {
                     "attachment" -> {
                         val filename = blk["filename"].stringOrNull ?: ""
                         val previewUrl = blk["previewUrl"].stringOrNull ?: blk["preview_url"].stringOrNull
+                        val path = blk["path"].stringOrNull ?: previewUrl ?: filename
                         attachments.add(buildJsonObject {
                             blk["id"]?.let { put("id", it) }
                             put("filename", JsonPrimitive(filename))
                             put("mimeType", JsonPrimitive(blk["mimeType"].stringOrNull ?: blk["mime_type"].stringOrNull ?: "application/octet-stream"))
                             put("size", JsonPrimitive(blk["size"].longOrNull ?: 0L))
-                            put("path", JsonPrimitive(previewUrl ?: filename))
+                            put("path", JsonPrimitive(path))
                             if (!previewUrl.isNullOrBlank()) {
                                 put("previewUrl", JsonPrimitive(previewUrl))
                             }

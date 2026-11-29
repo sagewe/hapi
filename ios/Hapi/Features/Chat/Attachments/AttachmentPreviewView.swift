@@ -25,43 +25,54 @@ struct AttachmentPreviewView: View {
     }
 
     @State private var phase: Phase = .loading
+    @State private var decodedPreviewUrl: String?
 
     var body: some View {
         if !attachment.mimeType.hasPrefix("image/") || attachment.previewUrl == nil {
             AttachmentChipView(attachment: attachment)
         } else {
-            switch phase {
-            case .ready(let image):
-                image
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 180)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            case .loading:
-                // Sized placeholder while decoding keeps the bubble from
-                // jumping.
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(.background.opacity(0.4))
-                    .frame(width: 120, height: 90)
-                    .task(id: attachment.previewUrl) {
-                        await decode()
-                    }
-            case .unavailable:
-                AttachmentChipView(attachment: attachment)
+            Group {
+                switch phase {
+                case .ready(let image):
+                    image
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxHeight: 180)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                case .loading:
+                    // Sized placeholder while decoding keeps the bubble from
+                    // jumping.
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.background.opacity(0.4))
+                        .frame(width: 120, height: 90)
+                case .unavailable:
+                    AttachmentChipView(attachment: attachment)
+                }
+            }
+            .task(id: attachment.previewUrl) {
+                await decode()
             }
         }
     }
 
     private func decode() async {
         guard let previewUrl = attachment.previewUrl else {
+            decodedPreviewUrl = nil
             phase = .unavailable
             return
         }
+        if decodedPreviewUrl == previewUrl, case .ready = phase {
+            return
+        }
+        phase = .loading
         // Nonisolated async helper — runs off the main actor.
         let decoded = await Self.decodeImage(previewUrl: previewUrl)
+        guard !Task.isCancelled else { return }
         if let decoded {
+            decodedPreviewUrl = previewUrl
             phase = .ready(Image(decoded, scale: 1, label: Text(attachment.filename)))
         } else {
+            decodedPreviewUrl = nil
             phase = .unavailable
         }
     }
