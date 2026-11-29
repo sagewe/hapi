@@ -454,117 +454,149 @@ struct AssistantScenarioGrid: View {
     var onResetDefaults: (() -> Void)? = nil
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-            ForEach(scenes) { scene in
-                let isSelected = selectedScene?.id == scene.id
-                Button { select(scene) } label: {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(alignment: .center) {
-                            Image(systemName: scene.icon)
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle((isSelected || scene.isCustom) ? AssistantDesign.accent : AssistantDesign.inkSecondary)
-                                .frame(width: 30, height: 30)
-                                .background(
-                                    (isSelected || scene.isCustom) ? AssistantDesign.accentSoft : AssistantDesign.surfaceMuted,
-                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        VStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ForEach(scenes) { scene in
+                    let isSelected = selectedScene?.id == scene.id
+                    Button { select(scene) } label: {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(alignment: .center) {
+                                Image(systemName: scene.icon)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle((isSelected || scene.isCustom) ? AssistantDesign.accent : AssistantDesign.inkSecondary)
+                                    .frame(width: 30, height: 30)
+                                    .background(
+                                        (isSelected || scene.isCustom) ? AssistantDesign.accentSoft : AssistantDesign.surfaceMuted,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    )
+                                Spacer(minLength: 4)
+                                if isSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(AssistantDesign.accent)
+                                } else if scene.isCustom {
+                                    Text("自定义")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(AssistantDesign.accent)
+                                        .padding(.horizontal, 6.5)
+                                        .padding(.vertical, 2)
+                                        .background(AssistantDesign.accentSoft, in: Capsule())
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(AssistantDesign.inkMuted)
+                                }
+                            }
+                            Text(scene.title)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AssistantDesign.ink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.9)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected ? scene.color.opacity(0.09) : (scene.isCustom ? AssistantDesign.accentSoft.opacity(0.45) : AssistantDesign.surface),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? scene.color.opacity(0.45) : (scene.isCustom ? AssistantDesign.accentBorder : AssistantDesign.border),
+                                    lineWidth: isSelected ? 1.1 : (scene.isCustom ? 0.8 : 0.5)
                                 )
-                            Spacer(minLength: 4)
-                            if isSelected {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(AssistantDesign.accent)
-                            } else if scene.isCustom {
-                                Text("自定义")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(AssistantDesign.accent)
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
-                                    .background(AssistantDesign.accentSoft, in: Capsule())
-                            } else {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(AssistantDesign.inkMuted)
+                        )
+                    }
+                    .buttonStyle(AssistantPressStyle())
+                    .sensoryFeedback(.selection, trigger: isSelected)
+                    .contextMenu {
+                        if let onOptimizeScene {
+                            Button { onOptimizeScene(scene) } label: {
+                                Label("让助手继续优化", systemImage: "sparkle")
                             }
                         }
-                        Text(scene.title)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(AssistantDesign.ink)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.9)
+                        if let onEditScene {
+                            Button { onEditScene(scene) } label: {
+                                Label("改名与更换图标", systemImage: "pencil")
+                            }
+                        }
+                        if let onHideScene {
+                            Button { onHideScene(scene) } label: {
+                                Label("隐藏此场景", systemImage: "eye.slash")
+                            }
+                        }
+                        if scene.isCustom, let onDeleteScene {
+                            Divider()
+                            Button(role: .destructive) { onDeleteScene(scene) } label: {
+                                Label("删除自定义场景", systemImage: "trash")
+                            }
+                        }
+                        if let onResetDefaults {
+                            Divider()
+                            Button { onResetDefaults() } label: {
+                                Label("恢复默认场景", systemImage: "arrow.counterclockwise")
+                            }
+                        }
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        isSelected ? scene.color.opacity(0.09) : (scene.isCustom ? AssistantDesign.accentSoft.opacity(0.45) : AssistantDesign.surface),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(
-                                isSelected ? scene.color.opacity(0.45) : (scene.isCustom ? AssistantDesign.accentBorder : AssistantDesign.border),
-                                lineWidth: isSelected ? 1.1 : (scene.isCustom ? 0.8 : 0.5)
-                            )
-                    )
+                    .accessibilityIdentifier("assistant.scene.\(scene.id)")
                 }
-                .buttonStyle(AssistantPressStyle())
-                .sensoryFeedback(.selection, trigger: isSelected)
-                .contextMenu {
-                    if let onOptimizeScene {
-                        Button { onOptimizeScene(scene) } label: {
-                            Label("让助手继续优化", systemImage: "sparkle")
+
+                // When scene count is odd, fill the trailing grid slot cleanly.
+                if let onCreateCustom, !scenes.count.isMultiple(of: 2) {
+                    Button(action: onCreateCustom) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(alignment: .center) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(AssistantDesign.ink)
+                                    .frame(width: 30, height: 30)
+                                    .background(AssistantDesign.surfaceMuted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                Spacer(minLength: 4)
+                                Image(systemName: "sparkle")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(AssistantDesign.accent)
+                            }
+                            Text("定制场景")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AssistantDesign.inkSecondary)
+                                .lineLimit(1)
                         }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AssistantDesign.surface.opacity(0.55), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(AssistantDesign.border, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        )
                     }
-                    if let onEditScene {
-                        Button { onEditScene(scene) } label: {
-                            Label("改名与更换图标", systemImage: "pencil")
-                        }
-                    }
-                    if let onHideScene {
-                        Button { onHideScene(scene) } label: {
-                            Label("隐藏此场景", systemImage: "eye.slash")
-                        }
-                    }
-                    if scene.isCustom, let onDeleteScene {
-                        Divider()
-                        Button(role: .destructive) { onDeleteScene(scene) } label: {
-                            Label("删除自定义场景", systemImage: "trash")
-                        }
-                    }
-                    if let onResetDefaults {
-                        Divider()
-                        Button { onResetDefaults() } label: {
-                            Label("恢复默认场景", systemImage: "arrow.counterclockwise")
-                        }
-                    }
+                    .buttonStyle(AssistantPressStyle())
+                    .accessibilityIdentifier("assistant.scene.create")
                 }
-                .accessibilityIdentifier("assistant.scene.\(scene.id)")
             }
 
-            if let onCreateCustom {
+            // When scene count is even (e.g. 4 built-in), render a balanced full-width dashed bar (no orphan card).
+            if let onCreateCustom, scenes.count.isMultiple(of: 2) {
                 Button(action: onCreateCustom) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(alignment: .center) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(AssistantDesign.ink)
-                                .frame(width: 30, height: 30)
-                                .background(AssistantDesign.surfaceMuted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            Spacer(minLength: 4)
-                            Image(systemName: "sparkle")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(AssistantDesign.accent)
-                        }
+                    HStack(spacing: 9) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(AssistantDesign.accent)
+                            .frame(width: 26, height: 26)
+                            .background(AssistantDesign.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         Text("定制场景")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(AssistantDesign.inkSecondary)
-                            .lineLimit(1)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(AssistantDesign.ink)
+                        Spacer(minLength: 4)
+                        Image(systemName: "sparkle")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AssistantDesign.accent)
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AssistantDesign.surface.opacity(0.55), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(AssistantDesign.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(AssistantDesign.border, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(AssistantDesign.accentBorder, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                     )
                 }
                 .buttonStyle(AssistantPressStyle())

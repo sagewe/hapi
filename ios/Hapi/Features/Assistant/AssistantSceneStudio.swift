@@ -2,58 +2,181 @@ import HapiClient
 import HapiProtocol
 import SwiftUI
 
+// MARK: - Instant Local Scene Studio Draft Mode (0ms entry, zero spawn freeze)
+
+enum SceneStudioDraft: Equatable {
+    case createNew(referenceDoc: ReferenceDoc?)
+    case optimize(scene: AssistantScene)
+
+    var navTitle: String {
+        switch self {
+        case .createNew: "场景工坊"
+        case .optimize(let scene): "优化 · \(scene.title)"
+        }
+    }
+
+    var welcomeTitle: String {
+        switch self {
+        case .createNew(let doc):
+            if let doc { return "基于《\(doc.fileName)》定制场景" }
+            return "定制你的专属调查场景"
+        case .optimize(let scene):
+            return "优化「\(scene.title)」"
+        }
+    }
+
+    var welcomeMessage: String {
+        switch self {
+        case .createNew(let doc):
+            if doc != nil {
+                return "已关联这份参考底稿。直接告诉我你想怎么核查、重点看哪些风险，或者直接发送让我为你生成场景草案。"
+            }
+            return "告诉我你想定制什么调查场景，或者直接把审单表、核查清单发给我，我会整理成专属工作台卡片。"
+        case .optimize:
+            return "告诉我你想调整哪些核查步骤、补充什么风险点，或改成怎样的报告格式。"
+        }
+    }
+
+    var placeholder: String {
+        switch self {
+        case .createNew: "说说你想定制的场景，或添加审单表…"
+        case .optimize(let scene): "说说想怎么调整「\(scene.title)」…"
+        }
+    }
+
+    var referenceDoc: ReferenceDoc? {
+        if case .createNew(let doc) = self { return doc }
+        return nil
+    }
+
+    var starterChips: [(label: String, icon: String, prefill: String?, openAttachment: Bool)] {
+        switch self {
+        case .createNew(let doc):
+            if doc != nil {
+                return [
+                    ("按这份底稿生成草案", "sparkle", "请仔细阅读这份参考底稿，提炼核心核查要点并生成可直接保存的场景草案。", false),
+                    ("补充额外文件", "paperclip", nil, true),
+                ]
+            }
+            return [
+                ("上传审单表 / 范本", "doc.badge.plus", nil, true),
+                ("固定模板出报告", "doc.richtext", "我想定制一个按固定格式输出尽调报告的场景，重点核查：", false),
+                ("专项行业核查", "checklist", "我想定制一个专项合规核查场景，主要检查：", false),
+            ]
+        case .optimize:
+            return [
+                ("增加核查步骤", "plus.circle", "请在这个场景中增加以下核查步骤：", false),
+                ("调整报告输出格式", "doc.text", "请调整这个场景最终报告的结构和重点：", false),
+                ("上传参考标准", "paperclip", nil, true),
+            ]
+        }
+    }
+
+    func sessionTitle(for userInput: String) -> String {
+        let clean = userInput
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        switch self {
+        case .optimize(let scene):
+            return "场景工坊 · 优化\(scene.title)"
+        case .createNew(let doc):
+            if !clean.isEmpty {
+                let snippet = String(clean.prefix(14))
+                return "场景工坊 · \(snippet)"
+            }
+            if let doc {
+                let stem = (doc.fileName as NSString).deletingPathExtension
+                return "场景工坊 · \(String(stem.prefix(14)))"
+            }
+            return "场景工坊 · 定制新场景"
+        }
+    }
+
+    func buildMessage(userText: String) -> String {
+        let body = userText.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch self {
+        case .createNew(let doc):
+            let userLine: String
+            if let doc {
+                let extra = body.isEmpty ? "请先梳理这份底稿的核心核查要点并生成场景草案。" : body
+                userLine = "基于参考底稿《\(doc.fileName)》：\(extra)"
+            } else {
+                userLine = body.isEmpty ? "请帮我根据所附资料定制一个调查场景草案。" : body
+            }
+            let refHint = doc.map { "本次关联参考底稿 ID=\($0.id)，文件名=\($0.fileName)，请在草案的 referenceDocIds 中带上 [\"\($0.id)\"]。" } ?? ""
+            return """
+            \(userLine)
+
+            <scene-studio-instructions>
+            你正处于「场景工坊」创造模式，面向非技术业务同事。
+            1. 全程使用简洁中文沟通，不展示代码、路径或开发术语；会话标题必须保持简洁中文（以「场景工坊 · 」开头），禁止使用英文标题。
+            2. \(refHint)如涉及稳定核查清单或固定报告格式，可在 `.gemini/skills/custom-<slug>/SKILL.md` 创建专属技能，绝不修改内置 4 个核心技能或根目录 AGENTS.md。
+            3. 一旦需求明确（或在用户上传底稿/说明后），必须在回复末尾输出一个 `qiqi-scene-draft` 代码块（JSON 包含 id、title、subtitle、icon、opensAttachment、skillSlug、referenceDocIds、summaryPoints、prompt），客户端会渲染为「场景草案卡」由用户点选保存生效。
+            </scene-studio-instructions>
+            """
+        case .optimize(let scene):
+            let userLine = body.isEmpty ? "我想优化「\(scene.title)」场景，请结合我上传的资料给出调整后的草案。" : "优化「\(scene.title)」：\(body)"
+            let skillLine = scene.action.skillSlug.map { "关联技能：\($0)。" } ?? ""
+            return """
+            \(userLine)
+
+            <scene-studio-instructions>
+            当前正在优化已有场景：id=\(scene.id)，title=\(scene.title)，subtitle=\(scene.placeholder)，icon=\(scene.action.icon ?? "checklist")，opensAttachment=\(scene.opensAttachment)。\(skillLine)
+            当前指令：
+            \(scene.action.prompt)
+
+            全程使用简洁中文沟通，禁止使用英文会话标题。按用户要求更新做法并按需维护 `.gemini/skills/custom-<slug>/SKILL.md`（不改动内置 4 个核心技能与 AGENTS.md），在回复末尾输出更新后的 `qiqi-scene-draft` 代码块（保留原 id 以便覆盖更新）供用户一键保存生效。
+            </scene-studio-instructions>
+            """
+        }
+    }
+}
+
 // MARK: - Scene Studio Prompt Builders
 
 enum SceneStudioPrompts {
-    static func createNew(referenceDoc: ReferenceDoc? = nil) -> String {
-        let refLine = referenceDoc.map {
-            "我想基于参考底稿《\($0.fileName)》（ID: \($0.id)）定制一个新场景，请先帮我梳理核查要点并生成场景草案。"
-        } ?? "我想定制一个新的调查场景，请先问我 1–2 个最关键的问题，或者我直接把要求和审单表发给你。"
-        return """
-        【场景工坊 · 定制新场景】
-
-        \(refLine)
-
-        <scene-studio-instructions>
-        你正处于「场景工坊」创造模式，面向非技术业务同事。
-        1. 用简洁中文沟通，不展示代码、路径或开发术语。
-        2. 如涉及稳定核查清单或固定报告格式，可在 `.gemini/skills/custom-<slug>/SKILL.md` 创建专属技能，绝不修改内置 4 个核心技能或根目录 AGENTS.md。
-        3. 一旦需求明确（或在用户上传底稿/说明后），必须在回复末尾输出一个 `qiqi-scene-draft` 代码块（JSON 包含 id、title、subtitle、icon、opensAttachment、skillSlug、referenceDocIds、summaryPoints、prompt），客户端会渲染为「场景草案卡」由用户点选保存生效。
-        </scene-studio-instructions>
-        """
-    }
-
-    static func optimize(scene: AssistantScene) -> String {
-        let skillLine = scene.action.skillSlug.map { "关联技能：\($0)。" } ?? ""
-        return """
-        【场景工坊 · 优化「\(scene.title)」】
-
-        我想调整「\(scene.title)」这个场景的核查步骤或输出格式，请问你想怎么改？
-
-        <scene-studio-instructions>
-        当前正在优化已有场景：id=\(scene.id)，title=\(scene.title)，subtitle=\(scene.placeholder)，icon=\(scene.action.icon ?? "checklist")，opensAttachment=\(scene.opensAttachment)。\(skillLine)
-        当前指令：
-        \(scene.action.prompt)
-
-        请先用 2–3 条人话概括当前场景做法，询问用户希望增删或调整哪些环节。用户确认改动后，按需更新 `.gemini/skills/custom-<slug>/SKILL.md`（若为内置场景则另存为 custom-<slug> 或仅输出更新后的 `qiqi-scene-draft` 保留相同 id），并输出 `qiqi-scene-draft` 代码块供用户一键保存生效。
-        </scene-studio-instructions>
-        """
-    }
-
     static func promoteFromCase(caseTitle: String, caseFiles: [CaseFile]) -> String {
         let fileList = caseFiles.prefix(8).map(\.fileName).joined(separator: "、")
         return """
-        【场景工坊 · 从本案沉淀场景】
-
         请结合刚才「\(caseTitle)」的查证步骤与交付物（\(fileList.isEmpty ? "无附件" : fileList)），提炼成一个可复用的调查场景草案。
 
         <scene-studio-instructions>
         用户希望把刚刚完成的合规调查「\(caseTitle)」的做法沉淀为一个可复用自定义场景。
-        1. 提炼出通用的核查步骤、关注的风险点和交付物要求（脱敏去掉本案具体公司/自然人姓名）。
-        2. 在 `.gemini/skills/custom-<slug>/SKILL.md` 写入可复用工作流（不碰内置 4 个核心技能和 AGENTS.md）。
-        3. 直接在回复末尾输出一个 `qiqi-scene-draft` 代码块供用户预览并一键保存到工作台。
+        1. 全程使用简洁中文，禁止使用英文标题（会话标题保持「场景工坊 · 」开头）。
+        2. 提炼出通用的核查步骤、关注的风险点和交付物要求（脱敏去掉本案具体公司/自然人姓名）。
+        3. 在 `.gemini/skills/custom-<slug>/SKILL.md` 写入可复用工作流（不碰内置 4 个核心技能和 AGENTS.md）。
+        4. 直接在回复末尾输出一个 `qiqi-scene-draft` 代码块供用户预览并一键保存到工作台。
         </scene-studio-instructions>
         """
+    }
+}
+
+struct FlowChipRow: View {
+    let chips: [(label: String, icon: String, prefill: String?, openAttachment: Bool)]
+    let onTap: ((label: String, icon: String, prefill: String?, openAttachment: Bool)) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+                    Button { onTap(chip) } label: {
+                        HStack(spacing: 5.5) {
+                            Image(systemName: chip.icon)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(AssistantDesign.accent)
+                            Text(chip.label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AssistantDesign.ink)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8.5)
+                        .background(AssistantDesign.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AssistantDesign.border, lineWidth: 0.5))
+                    }
+                    .buttonStyle(AssistantPressStyle(scale: 0.96))
+                }
+            }
+        }
     }
 }
 

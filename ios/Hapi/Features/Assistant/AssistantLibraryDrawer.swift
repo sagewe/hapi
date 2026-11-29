@@ -133,10 +133,11 @@ struct AssistantLibraryDrawer: View {
     @State private var filePickerOpen = false
     @State private var action: CaseFileAction?
     @State private var preview: CaseFileAction?
+    @State private var cachedGroups: [(bucket: Int, items: [RecentDeliverable])] = []
 
-    private var filteredDeliverables: [RecentDeliverable] {
+    private func recomputeGroups() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.deliverables.filter { item in
+        let filtered = model.deliverables.filter { item in
             let matchesTab: Bool = switch delivFilter {
             case 0: item.isPDF
             case 1: item.isZIP
@@ -147,17 +148,18 @@ struct AssistantLibraryDrawer: View {
             return item.fileName.localizedCaseInsensitiveContains(q)
                 || item.sessionTitle.localizedCaseInsensitiveContains(q)
         }
-    }
-
-    private var groupedDeliverables: [(bucket: Int, items: [RecentDeliverable])] {
-        let dict = Dictionary(grouping: filteredDeliverables) { item in
+        let dict = Dictionary(grouping: filtered) { item in
             let ts = item.createdAt > 10_000_000_000 ? Int(item.createdAt) : Int(item.createdAt * 1000)
             return AssistantDesign.dayBucket(ts)
         }
-        return [0, 1, 2, 3].compactMap { bucket in
+        cachedGroups = [0, 1, 2, 3].compactMap { bucket in
             guard let items = dict[bucket], !items.isEmpty else { return nil }
             return (bucket, items)
         }
+    }
+
+    private var groupedDeliverables: [(bucket: Int, items: [RecentDeliverable])] {
+        cachedGroups
     }
 
     private var filteredRefs: [ReferenceDoc] {
@@ -294,7 +296,13 @@ struct AssistantLibraryDrawer: View {
         }
         .padding(.horizontal, 14)
         .background(AssistantDesign.background)
-        .task { await model.refresh() }
+        .task {
+            await model.refresh()
+            recomputeGroups()
+        }
+        .onChange(of: model.deliverables) { _, _ in recomputeGroups() }
+        .onChange(of: delivFilter) { _, _ in recomputeGroups() }
+        .onChange(of: query) { _, _ in recomputeGroups() }
         .fileImporter(isPresented: $filePickerOpen, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
                 run {

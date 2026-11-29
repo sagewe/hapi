@@ -8,6 +8,7 @@ import Observation
 final class AssistantWorkbenchModel {
     var text = ""
     var scene: AssistantScene?
+    var studioDraft: SceneStudioDraft?
     var files: [PreparedAttachment] = []
     var presetID: String
     var useCodex = false
@@ -22,7 +23,13 @@ final class AssistantWorkbenchModel {
     let session: HubSession
     var presets: [ClientModelPreset] { session.clientProfile?.modelPresets ?? [] }
     var preset: ClientModelPreset? { presets.first { $0.id == presetID } ?? session.clientProfile?.defaultModelPreset }
-    var canSend: Bool { !sending && pendingImports == 0 && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty) }
+    var canSend: Bool {
+        !sending && pendingImports == 0 && (
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !files.isEmpty
+                || studioDraft?.referenceDoc != nil
+        )
+    }
     init(session: HubSession, useCodex: Bool = false) {
         self.session = session
         self.useCodex = useCodex
@@ -73,6 +80,24 @@ final class AssistantWorkbenchModel {
             else {
                 id = try await session.spawnAssistantSession(agent: useCodex ? .codex : nil, preset: preset)
                 allocatedSessionID = id
+                if let studioDraft {
+                    let title = studioDraft.sessionTitle(for: text)
+                    try? await session.api.renameSession(id: id, name: title, titleLocked: true, tags: ["场景工坊"])
+                }
+            }
+            var extraAttachments: [AttachmentMetadata] = []
+            if let refDoc = studioDraft?.referenceDoc,
+               uploaded["ref:\(refDoc.id)"] == nil,
+               let bytes = try? await session.api.referenceDocBytes(id: refDoc.id)
+            {
+                let result = try await session.api.uploadFile(sessionId: id, filename: refDoc.fileName, data: bytes, mimeType: refDoc.mimeType)
+                if result.success, let path = result.path {
+                    let meta = AttachmentMetadata(id: refDoc.id, filename: refDoc.fileName, mimeType: refDoc.mimeType, size: bytes.count, path: path)
+                    uploaded["ref:\(refDoc.id)"] = meta
+                    extraAttachments.append(meta)
+                }
+            } else if let refDoc = studioDraft?.referenceDoc, let cached = uploaded["ref:\(refDoc.id)"] {
+                extraAttachments.append(cached)
             }
             for file in files where uploaded[file.id] == nil {
                 let result = try await session.api.uploadFile(sessionId: id, filename: file.filename, data: file.bytes, mimeType: file.mimeType)
@@ -90,9 +115,19 @@ final class AssistantWorkbenchModel {
                 )
             }
             let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let message = scene?.message(input.isEmpty ? "请审核所附资料。" : input) ?? (input.isEmpty ? "请核查所附资料。" : input)
-            try await session.api.sendMessage(sessionId: id, text: message, localId: localID,
-                attachments: files.compactMap { uploaded[$0.id] })
+            let message: String
+            if let studioDraft {
+                message = studioDraft.buildMessage(userText: input)
+            } else {
+                message = scene?.message(input.isEmpty ? "请审核所附资料。" : input) ?? (input.isEmpty ? "请核查所附资料。" : input)
+            }
+            let allAttachments = extraAttachments + files.compactMap { uploaded[$0.id] }
+            try await session.api.sendMessage(
+                sessionId: id,
+                text: message,
+                localId: localID,
+                attachments: allAttachments.isEmpty ? nil : allAttachments
+            )
             return id
         } catch {
             self.error = allocatedSessionID == nil ? "后台调查服务暂时离线，请稍后重试" : "资料暂未发送成功，重试会继续当前调查"

@@ -146,7 +146,9 @@ struct AssistantRootView: View {
 
                 // Center stage pushes 1:1 with finger in BOTH directions
                 NavigationStack {
-                    Group {
+                    ZStack {
+                        workbench
+                            .zIndex(0)
                         if let id = selectedID {
                             ChatView(
                                 session: session,
@@ -162,19 +164,36 @@ struct AssistantRootView: View {
                                     Task { await activeCaseFiles?.openZip(mediaId: mediaId) }
                                 },
                                 onPromoteToScenario: {
-                                    launchSceneStudio(
-                                        prompt: SceneStudioPrompts.promoteFromCase(
-                                            caseTitle: currentCaseTitle,
-                                            caseFiles: activeCaseFiles?.files ?? []
-                                        )
+                                    launchPromoteFromCase(
+                                        caseTitle: currentCaseTitle,
+                                        caseFiles: activeCaseFiles?.files ?? []
                                     )
                                 }
                             )
                             .id(id)
-                        } else {
-                            workbench
+                            .background(AssistantDesign.background)
+                            .transition(.move(edge: .trailing))
+                            .zIndex(1)
                         }
                     }
+                    .animation(.spring(response: 0.28, dampingFraction: 0.9), value: selectedID)
+                    .overlay(alignment: .top) {
+                        if studioBusy {
+                            HStack(spacing: 8) {
+                                AssistantHeaderOrbitingRing(color: AssistantDesign.accent, lineWidth: 1.6)
+                                    .frame(width: 13, height: 13)
+                                Text("正在进入场景工坊…")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AssistantDesign.ink)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .assistantGlass(Capsule())
+                            .padding(.top, 56)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(response: 0.24, dampingFraction: 0.86), value: studioBusy)
                     .toolbar(.hidden, for: .navigationBar)
                 }
                 .overlay(alignment: .leading) {
@@ -319,11 +338,9 @@ struct AssistantRootView: View {
                 },
                 onPromoteToScenario: {
                     closeDrawer()
-                    launchSceneStudio(
-                        prompt: SceneStudioPrompts.promoteFromCase(
-                            caseTitle: currentCaseTitle,
-                            caseFiles: cf.files
-                        )
+                    launchPromoteFromCase(
+                        caseTitle: currentCaseTitle,
+                        caseFiles: cf.files
                     )
                 }
             )
@@ -338,19 +355,21 @@ struct AssistantRootView: View {
                 },
                 onUseReferenceInStudio: { doc in
                     closeDrawer()
-                    launchSceneStudio(prompt: SceneStudioPrompts.createNew(referenceDoc: doc), attachReferenceDoc: doc)
+                    enterLocalSceneStudio(.createNew(referenceDoc: doc))
                 }
             )
         }
     }
 
-    // MARK: - Workbench (MyDots calm rhythm + dynamic custom scenario grid)
+    // MARK: - Workbench (MyDots calm rhythm + instant 0ms Scene Studio mode)
 
     private var workbench: some View {
         VStack(spacing: 0) {
             workbenchHeader
 
-            if !editing {
+            if let studio = draft.studioDraft {
+                studioWorkbenchBody(studio)
+            } else if !editing {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(AssistantDesign.calmDateCaption) · \(brandTitle)")
                         .font(.system(size: 13, weight: .medium, design: .rounded))
@@ -372,10 +391,10 @@ struct AssistantRootView: View {
                         selectedScene: draft.scene,
                         select: handleSceneSelection,
                         onCreateCustom: {
-                            launchSceneStudio(prompt: SceneStudioPrompts.createNew())
+                            enterLocalSceneStudio(.createNew(referenceDoc: nil))
                         },
                         onOptimizeScene: { scene in
-                            launchSceneStudio(prompt: SceneStudioPrompts.optimize(scene: scene))
+                            enterLocalSceneStudio(.optimize(scene: scene))
                         },
                         onEditScene: { scene in
                             editingScenario = scene.action
@@ -441,38 +460,55 @@ struct AssistantRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AssistantDesign.background)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Group {
-                #if targetEnvironment(macCatalyst)
-                AssistantDraftComposer(
-                    draft: draft,
-                    attachmentRequest: attachmentRequest,
-                    focusRequest: focusRequest,
-                    onToggleCodex: { newInvestigation(!draft.useCodex) },
-                    focusChanged: { isFocused in
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            editing = isFocused
-                        }
+            VStack(spacing: 6) {
+                if draft.sending {
+                    HStack(spacing: 7) {
+                        AssistantHeaderOrbitingRing(color: AssistantDesign.accent, lineWidth: 1.5)
+                            .frame(width: 12, height: 12)
+                        Text(draft.studioDraft != nil ? "正在启动场景工坊…" : "正在启动调查…")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AssistantDesign.accent)
                     }
-                ) {
-                    submitWorkbenchDraft()
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 6)
+                    .background(AssistantDesign.accentSoft, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AssistantDesign.accentBorder, lineWidth: 0.5))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                #else
-                AssistantDraftComposer(
-                    draft: draft,
-                    voice: workbenchVoice,
-                    attachmentRequest: attachmentRequest,
-                    focusRequest: focusRequest,
-                    onToggleCodex: { newInvestigation(!draft.useCodex) },
-                    focusChanged: { isFocused in
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            editing = isFocused
+                Group {
+                    #if targetEnvironment(macCatalyst)
+                    AssistantDraftComposer(
+                        draft: draft,
+                        attachmentRequest: attachmentRequest,
+                        focusRequest: focusRequest,
+                        onToggleCodex: { newInvestigation(!draft.useCodex) },
+                        focusChanged: { isFocused in
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                editing = isFocused
+                            }
                         }
+                    ) {
+                        submitWorkbenchDraft()
                     }
-                ) {
-                    submitWorkbenchDraft()
+                    #else
+                    AssistantDraftComposer(
+                        draft: draft,
+                        voice: workbenchVoice,
+                        attachmentRequest: attachmentRequest,
+                        focusRequest: focusRequest,
+                        onToggleCodex: { newInvestigation(!draft.useCodex) },
+                        focusChanged: { isFocused in
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                editing = isFocused
+                            }
+                        }
+                    ) {
+                        submitWorkbenchDraft()
+                    }
+                    #endif
                 }
-                #endif
             }
+            .animation(.spring(response: 0.24, dampingFraction: 0.86), value: draft.sending)
             .padding(.top, 6)
             .background(alignment: .bottom) {
                 LinearGradient(
@@ -485,6 +521,75 @@ struct AssistantRootView: View {
             }
         }
         .accessibilityIdentifier("assistant.workbench")
+    }
+
+    @ViewBuilder
+    private func studioWorkbenchBody(_ studio: SceneStudioDraft) -> some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkle")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AssistantDesign.accent)
+                            .frame(width: 30, height: 30)
+                            .background(AssistantDesign.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        Text(studio.welcomeTitle)
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(AssistantDesign.ink)
+                    }
+                    Text(studio.welcomeMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(AssistantDesign.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(3)
+
+                    if let doc = studio.referenceDoc {
+                        HStack(spacing: 8) {
+                            FileTypeBadge(name: doc.fileName, compact: true)
+                            Text(doc.fileName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AssistantDesign.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("已关联")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(AssistantDesign.accent)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(AssistantDesign.background, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(AssistantDesign.border, lineWidth: 0.5)
+                        )
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .assistantSurface(radius: 18)
+
+                // Instant starter chips
+                FlowChipRow(chips: studio.starterChips) { chip in
+                    if chip.openAttachment {
+                        attachmentRequest.toggle()
+                    } else if let prefill = chip.prefill {
+                        draft.text = prefill
+                        if studio.referenceDoc != nil && prefill.contains("请仔细阅读这份参考底稿") {
+                            submitWorkbenchDraft()
+                        } else {
+                            focusRequest.toggle()
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 18)
+            .padding(.bottom, 16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
     private var isWorkbenchVoiceActive: Bool {
@@ -528,7 +633,7 @@ struct AssistantRootView: View {
             let pending = draft
             if let id = await pending.send() {
                 if selectedID == nil {
-                    withAnimation(.easeInOut(duration: 0.22)) { selectSession(id) }
+                    selectSession(id)
                 }
                 if draft === pending { draft = AssistantWorkbenchModel(session: session) }
                 await history.refresh()
@@ -536,7 +641,21 @@ struct AssistantRootView: View {
         }
     }
 
-    private func launchSceneStudio(prompt: String, attachReferenceDoc: ReferenceDoc? = nil) {
+    /// 0ms instant transition into local Scene Studio draft mode (zero network wait).
+    private func enterLocalSceneStudio(_ mode: SceneStudioDraft) {
+        dismissKeyboard()
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+            selectedID = nil
+            activeDrawer = .none
+            editing = false
+            let next = AssistantWorkbenchModel(session: session)
+            next.studioDraft = mode
+            draft = next
+        }
+    }
+
+    /// Auto-launches a Scene Studio session specifically for promoting a finished case into a reusable scenario.
+    private func launchPromoteFromCase(caseTitle: String, caseFiles: [CaseFile]) {
         guard !studioBusy else { return }
         studioBusy = true
         draft.error = nil
@@ -544,35 +663,15 @@ struct AssistantRootView: View {
             defer { studioBusy = false }
             do {
                 let id = try await session.spawnAssistantSession(agent: nil, preset: draft.preset)
-                var attachments: [AttachmentMetadata] = []
-                if let doc = attachReferenceDoc,
-                   let bytes = try? await session.api.referenceDocBytes(id: doc.id)
-                {
-                    let up = try await session.api.uploadFile(
-                        sessionId: id,
-                        filename: doc.fileName,
-                        data: bytes,
-                        mimeType: doc.mimeType
-                    )
-                    if up.success, let path = up.path {
-                        attachments.append(AttachmentMetadata(
-                            id: doc.id,
-                            filename: doc.fileName,
-                            mimeType: doc.mimeType,
-                            size: bytes.count,
-                            path: path
-                        ))
-                    }
-                }
+                let title = "场景工坊 · \(String(caseTitle.prefix(14)))"
+                try? await session.api.renameSession(id: id, name: title, titleLocked: true, tags: ["场景工坊"])
                 try await session.api.sendMessage(
                     sessionId: id,
-                    text: prompt,
+                    text: SceneStudioPrompts.promoteFromCase(caseTitle: caseTitle, caseFiles: caseFiles),
                     localId: UUID().uuidString,
-                    attachments: attachments.isEmpty ? nil : attachments
+                    attachments: nil
                 )
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    selectSession(id)
-                }
+                selectSession(id)
                 await history.refresh()
             } catch {
                 draft.error = "场景工坊暂时无法启动，请稍后重试"
@@ -612,62 +711,100 @@ struct AssistantRootView: View {
     }
 
     private var workbenchHeader: some View {
-        HStack(spacing: 8) {
-            Button {
-                openDrawer(.left)
-            } label: {
-                AssistantMenuIcon()
-                    .frame(width: 44, height: 44)
-                    .assistantGlass(Circle())
-                    .overlay(alignment: .topTrailing) {
-                        if needsAttention {
-                            Circle()
-                                .fill(AssistantDesign.accent)
-                                .frame(width: 8, height: 8)
-                                .overlay(Circle().stroke(AssistantDesign.background, lineWidth: 1.5))
-                                .offset(x: -4, y: 5)
-                        }
-                    }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("历史调查")
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 7) {
-                if !draft.text.isEmpty || !draft.files.isEmpty || draft.scene != nil || draft.useCodex {
+        ZStack {
+            HStack(spacing: 8) {
+                if draft.studioDraft != nil {
                     Button {
                         dismissKeyboard()
-                        newInvestigation(false)
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                            draft = AssistantWorkbenchModel(session: session)
+                        }
                     } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(AssistantDesign.inkSecondary)
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(AssistantDesign.ink)
                             .frame(width: 44, height: 44)
                             .assistantGlass(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("清空当前草稿")
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    .accessibilityLabel("返回工作台")
+                } else {
+                    Button {
+                        openDrawer(.left)
+                    } label: {
+                        AssistantMenuIcon()
+                            .frame(width: 44, height: 44)
+                            .assistantGlass(Circle())
+                            .overlay(alignment: .topTrailing) {
+                                if needsAttention {
+                                    Circle()
+                                        .fill(AssistantDesign.accent)
+                                        .frame(width: 8, height: 8)
+                                        .overlay(Circle().stroke(AssistantDesign.background, lineWidth: 1.5))
+                                        .offset(x: -4, y: 5)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("历史调查")
                 }
 
-                // Right Glass Library Button mirrors Swipe-Left gesture
-                Button {
-                    openDrawer(.right)
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(AssistantDesign.ink)
-                        .frame(width: 44, height: 44)
-                        .assistantGlass(Circle())
+                Spacer(minLength: 8)
+
+                HStack(spacing: 7) {
+                    if draft.studioDraft == nil && (!draft.text.isEmpty || !draft.files.isEmpty || draft.scene != nil || draft.useCodex) {
+                        Button {
+                            dismissKeyboard()
+                            newInvestigation(false)
+                        } label: {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AssistantDesign.inkSecondary)
+                                .frame(width: 44, height: 44)
+                                .assistantGlass(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清空当前草稿")
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    }
+
+                    // Right Glass Library Button mirrors Swipe-Left gesture
+                    Button {
+                        openDrawer(.right)
+                    } label: {
+                        Image(systemName: "folder")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(AssistantDesign.ink)
+                            .frame(width: 44, height: 44)
+                            .assistantGlass(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("我的资料库")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("我的资料库")
+            }
+
+            if let studio = draft.studioDraft {
+                VStack(spacing: 2) {
+                    Text(studio.navTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AssistantDesign.ink)
+                        .lineLimit(1)
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "sparkle").font(.system(size: 9, weight: .semibold))
+                        Text("创造模式").font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(AssistantDesign.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 1.5)
+                    .background(AssistantDesign.accentSoft, in: Capsule())
+                }
+                .padding(.horizontal, 56)
             }
         }
         .padding(.horizontal, 14)
         .padding(.top, 4)
         .padding(.bottom, 6)
+        .animation(.spring(response: 0.25, dampingFraction: 0.85), value: draft.studioDraft != nil)
         .animation(.spring(response: 0.25, dampingFraction: 0.85), value: draft.text.isEmpty && draft.files.isEmpty && draft.scene == nil && !draft.useCodex)
     }
 

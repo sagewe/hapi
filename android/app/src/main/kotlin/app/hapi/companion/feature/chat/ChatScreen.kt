@@ -362,6 +362,13 @@ internal fun ChatScreen(
                     ),
                 )
                 val id = created.sessionId?.takeIf { created.type == "success" } ?: error("无法创建场景工坊")
+                runCatching {
+                    hub.session.api.renameInvestigation(
+                        id,
+                        "场景工坊 · ${state.header.title.take(14)}",
+                        listOf("场景工坊"),
+                    )
+                }
                 hub.session.api.sendMessage(
                     id,
                     app.hapi.protocol.wire.SendMessageRequest(

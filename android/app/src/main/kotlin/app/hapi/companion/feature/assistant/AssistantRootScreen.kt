@@ -39,7 +39,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CompareArrows
@@ -168,6 +170,7 @@ fun AssistantRootScreen(
     var focusRequestKey by remember { mutableIntStateOf(0) }
     var menuSceneId by remember { mutableStateOf<String?>(null) }
     var editingAction by remember { mutableStateOf<ClientQuickAction?>(null) }
+    var studioDraft by remember { mutableStateOf<SceneStudioDraft?>(null) }
 
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
     val editing = composerFocused || imeOpen
@@ -303,37 +306,13 @@ fun AssistantRootScreen(
         }
     }
 
-    fun startSceneStudio(studioPrompt: String) {
+    fun enterLocalSceneStudio(mode: SceneStudioDraft) {
         if (busy) return
-        busy = true
-        error = null
-        scope.launch {
-            try {
-                val machine = hub.session.api.getMachines().machines.firstOrNull { it.active }
-                    ?: error("调查服务暂未连接，请稍后重试")
-                val result = hub.session.api.spawnSession(
-                    machine.id,
-                    SpawnSessionRequest(
-                        directory = requireNotNull(profile.defaultDirectory),
-                        agent = profile.defaultAgent,
-                        model = preset?.model ?: profile.defaultModel,
-                        effort = preset?.effort,
-                        permissionMode = profile.defaultPermissionMode,
-                    ),
-                )
-                val sessionId = result.sessionId?.takeIf { result.type == "success" }
-                    ?: error(result.message ?: "无法进入场景工坊")
-                hub.session.api.sendMessage(
-                    sessionId,
-                    SendMessageRequest(studioPrompt, UUID.randomUUID().toString(), null),
-                )
-                onOpenSession(sessionId)
-            } catch (e: Exception) {
-                error = "无法进入场景工坊：${e.message}"
-            } finally {
-                busy = false
-            }
-        }
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+        activeDrawer = AssistantDrawerSide.None
+        studioDraft = mode
+        clearDraft(false)
     }
 
     suspend fun persistScenarios(actions: List<ClientQuickAction>) {
@@ -383,7 +362,9 @@ fun AssistantRootScreen(
     }
 
     fun send() {
-        if (busy || (draft.text.isBlank() && draft.files.isEmpty()) || micState != DictationState.Idle) return
+        val currentStudio = studioDraft
+        val canSubmit = draft.text.isNotBlank() || draft.files.isNotEmpty() || currentStudio?.linkedRefDoc != null
+        if (busy || !canSubmit || micState != DictationState.Idle) return
         busy = true
         error = null
         scope.launch {
@@ -410,8 +391,38 @@ fun AssistantRootScreen(
                     )
                     id = result.sessionId?.takeIf { result.type == "success" } ?: error(result.message ?: "创建调查失败")
                     save(draft.copy(session = id))
+                    if (currentStudio != null) {
+                        runCatching {
+                            hub.session.api.renameInvestigation(
+                                id,
+                                currentStudio.sessionTitle(draft.text),
+                                listOf("场景工坊"),
+                            )
+                        }
+                    }
                 }
                 val sessionId = requireNotNull(id)
+                val extraAttachments = mutableListOf<AttachmentMetadata>()
+                currentStudio?.linkedRefDoc?.let { refDoc ->
+                    runCatching {
+                        val bytes = hub.session.api.getReferenceDocBytes(refDoc.id).bytes
+                        val uploaded = hub.session.api.uploadFile(
+                            sessionId,
+                            refDoc.fileName,
+                            Base64.getEncoder().encodeToString(bytes),
+                            refDoc.mimeType,
+                        )
+                        uploaded.path?.let { path ->
+                            extraAttachments += AttachmentMetadata(
+                                id = refDoc.id,
+                                filename = refDoc.fileName,
+                                mimeType = refDoc.mimeType,
+                                size = bytes.size.toLong(),
+                                path = path,
+                            )
+                        }
+                    }
+                }
                 draft.files.forEach { f ->
                     if (f.path == null) {
                         val uploaded = hub.session.api.uploadFile(
@@ -423,7 +434,7 @@ fun AssistantRootScreen(
                         save(draft.copy(files = draft.files.map { if (it.id == f.id) it.copy(path = uploaded.path) else it }))
                     }
                 }
-                val attachments = withContext(Dispatchers.IO) {
+                val attachments = extraAttachments + withContext(Dispatchers.IO) {
                     draft.files.map {
                         val previewUrl = File(root, "${it.id}.thumb")
                             .takeIf { f -> f.isFile && f.length() > 0 }
@@ -438,7 +449,8 @@ fun AssistantRootScreen(
                         )
                     }
                 }
-                val messageText = selectedScene?.buildMessage(draft.text)
+                val messageText = currentStudio?.buildMessage(draft.text)
+                    ?: selectedScene?.buildMessage(draft.text)
                     ?: draft.text.trim().ifEmpty { "请审核所附资料" }
                 hub.session.api.sendMessage(
                     sessionId,
@@ -448,6 +460,7 @@ fun AssistantRootScreen(
                     File(root, it.id).delete()
                     File(root, "${it.id}.thumb").delete()
                 }
+                studioDraft = null
                 save(Draft(preset = preset?.id))
                 onOpenSession(sessionId)
             } catch (e: Exception) {
@@ -496,8 +509,7 @@ fun AssistantRootScreen(
                     onOpenSession(id)
                 },
                 onUseReferenceInStudio = { doc ->
-                    activeDrawer = AssistantDrawerSide.None
-                    startSceneStudio(SceneStudioPrompts.createNew(doc))
+                    enterLocalSceneStudio(SceneStudioDraft.CreateNew(doc))
                 },
             )
         },
@@ -508,7 +520,7 @@ fun AssistantRootScreen(
                 .background(palette.background)
                 .statusBarsPadding(),
         ) {
-            // Floating MyDots-style workbench header: asymmetric menu circle + optional reset + library folder circle.
+            // Floating MyDots-style workbench header: asymmetric menu circle (or back in Studio) + optional reset + library folder circle.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -516,49 +528,12 @@ fun AssistantRootScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box {
+                if (studioDraft != null) {
                     Surface(
                         onClick = {
                             focusManager.clearFocus(force = true)
                             keyboard?.hide()
-                            activeDrawer = AssistantDrawerSide.Left
-                        },
-                        shape = CircleShape,
-                        color = palette.surface,
-                        border = BorderStroke(0.5.dp, palette.border),
-                        shadowElevation = 2.dp,
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            AssistantMenuIcon(tint = palette.ink)
-                        }
-                    }
-                    if (needsAttention) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = (-3).dp, y = 4.dp)
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(palette.background)
-                                .padding(1.5.dp)
-                                .clip(CircleShape)
-                                .background(palette.accent),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                AnimatedVisibility(
-                    visible = hasResettableDraft,
-                    enter = fadeIn() + scaleIn(initialScale = 0.9f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.9f),
-                ) {
-                    Surface(
-                        onClick = {
-                            focusManager.clearFocus(force = true)
-                            keyboard?.hide()
+                            studioDraft = null
                             clearDraft(false)
                         },
                         shape = CircleShape,
@@ -569,11 +544,98 @@ fun AssistantRootScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "清空当前草稿",
-                                tint = palette.inkSecondary,
-                                modifier = Modifier.size(18.dp),
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = "返回工作台",
+                                tint = palette.ink,
+                                modifier = Modifier.size(22.dp),
                             )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = studioDraft?.navTitle ?: "场景工坊",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.accentSoft)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(11.dp))
+                            Text("创造模式", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                        }
+                    }
+                } else {
+                    Box {
+                        Surface(
+                            onClick = {
+                                focusManager.clearFocus(force = true)
+                                keyboard?.hide()
+                                activeDrawer = AssistantDrawerSide.Left
+                            },
+                            shape = CircleShape,
+                            color = palette.surface,
+                            border = BorderStroke(0.5.dp, palette.border),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                AssistantMenuIcon(tint = palette.ink)
+                            }
+                        }
+                        if (needsAttention) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = (-3).dp, y = 4.dp)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.background)
+                                    .padding(1.5.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent),
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    AnimatedVisibility(
+                        visible = hasResettableDraft,
+                        enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                        exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                    ) {
+                        Surface(
+                            onClick = {
+                                focusManager.clearFocus(force = true)
+                                keyboard?.hide()
+                                clearDraft(false)
+                            },
+                            shape = CircleShape,
+                            color = palette.surface,
+                            border = BorderStroke(0.5.dp, palette.border),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "清空当前草稿",
+                                    tint = palette.inkSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -608,7 +670,132 @@ fun AssistantRootScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                if (!editing) {
+                val activeStudio = studioDraft
+                if (activeStudio != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = palette.surface,
+                            border = BorderStroke(0.5.dp, palette.border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(palette.accentSoft),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Default.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                    }
+                                    Text(
+                                        text = activeStudio.welcomeTitle,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.ink,
+                                    )
+                                }
+                                Text(
+                                    text = activeStudio.welcomeMessage,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    color = palette.inkSecondary,
+                                )
+                                activeStudio.linkedRefDoc?.let { doc ->
+                                    Surface(
+                                        shape = RoundedCornerShape(11.dp),
+                                        color = palette.background,
+                                        border = BorderStroke(0.5.dp, palette.border),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = doc.fileName,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text("已关联", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val chips = if (activeStudio is SceneStudioDraft.Optimize) {
+                                listOf(
+                                    "增加核查步骤" to "请在这个场景中增加以下核查步骤：",
+                                    "调整报告格式" to "请调整这个场景最终报告的结构和重点：",
+                                    "上传参考标准" to null,
+                                )
+                            } else if (activeStudio.linkedRefDoc != null) {
+                                listOf(
+                                    "按这份底稿生成草案" to "请仔细阅读这份参考底稿，提炼核心核查要点并生成可直接保存的场景草案。",
+                                    "补充额外文件" to null,
+                                )
+                            } else {
+                                listOf(
+                                    "上传审单表 / 范本" to null,
+                                    "固定模板出报告" to "我想定制一个按固定格式输出尽调报告的场景，重点核查：",
+                                    "专项行业核查" to "我想定制一个专项合规核查场景，主要检查：",
+                                )
+                            }
+                            chips.forEach { (label, prefill) ->
+                                Surface(
+                                    onClick = {
+                                        if (prefill == null) {
+                                            picker = true
+                                        } else {
+                                            save(draft.copy(text = prefill))
+                                            if (activeStudio.linkedRefDoc != null && prefill.contains("请仔细阅读这份参考底稿")) {
+                                                send()
+                                            } else {
+                                                focusRequestKey++
+                                            }
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = palette.surface,
+                                    border = BorderStroke(0.5.dp, palette.border),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.ink,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (!editing) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -658,8 +845,9 @@ fun AssistantRootScreen(
                             }
                         }
 
-                        // Dynamic Scenario Grid in thumb zone + trailing dashed "定制场景" card.
-                        val gridEntries: List<AssistantSceneSpec?> = scenes + null
+                        // Dynamic Scenario Grid in thumb zone + balanced "定制场景" card or full-width dashed bar.
+                        val isEvenCount = scenes.size % 2 == 0
+                        val gridEntries: List<AssistantSceneSpec?> = if (isEvenCount) scenes else (scenes + null)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -742,7 +930,7 @@ fun AssistantRootScreen(
                                                         text = { Text("让助手继续优化") },
                                                         onClick = {
                                                             menuSceneId = null
-                                                            startSceneStudio(SceneStudioPrompts.optimize(scene))
+                                                            enterLocalSceneStudio(SceneStudioDraft.Optimize(scene))
                                                         },
                                                     )
                                                     DropdownMenuItem(
@@ -805,7 +993,7 @@ fun AssistantRootScreen(
                                                         )
                                                     }
                                                     .clickable(enabled = !busy && draft.session == null) {
-                                                        startSceneStudio(SceneStudioPrompts.createNew())
+                                                        enterLocalSceneStudio(SceneStudioDraft.CreateNew(null))
                                                     }
                                                     .padding(14.dp),
                                             ) {
@@ -848,6 +1036,50 @@ fun AssistantRootScreen(
                                         }
                                     }
                                     if (row.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                            if (isEvenCount) {
+                                val strokeColor = palette.accent.copy(alpha = 0.45f)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(46.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.surface.copy(alpha = 0.65f))
+                                        .drawBehind {
+                                            drawRoundRect(
+                                                color = strokeColor,
+                                                cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                                                style = Stroke(
+                                                    width = 1.dp.toPx(),
+                                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f),
+                                                ),
+                                            )
+                                        }
+                                        .clickable(enabled = !busy && draft.session == null) {
+                                            enterLocalSceneStudio(SceneStudioDraft.CreateNew(null))
+                                        }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(palette.accentSoft),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Default.Add, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                                    }
+                                    Text(
+                                        text = "定制场景",
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.ink,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    Icon(Icons.Default.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(15.dp))
                                 }
                             }
                         }
@@ -924,6 +1156,32 @@ fun AssistantRootScreen(
                 )
             }
 
+            AnimatedVisibility(visible = busy) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.accentSoft)
+                            .padding(horizontal = 13.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        AssistantOrbitingRing(color = palette.accent, strokeWidth = 1.5.dp, modifier = Modifier.size(12.dp))
+                        Text(
+                            text = if (studioDraft != null) "正在启动场景工坊…" else "正在启动调查…",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                    }
+                }
+            }
+
             // Floating bottom composer over subtle gradient backdrop.
             Box(
                 modifier = Modifier
@@ -951,7 +1209,7 @@ fun AssistantRootScreen(
                         }
                     },
                     onCancelRecording = dictation::cancel,
-                    placeholder = selectedScene?.placeholder,
+                    placeholder = studioDraft?.placeholder ?: selectedScene?.placeholder,
                     attachments = draft.files.map {
                         AssistantAttachment(
                             id = it.id,

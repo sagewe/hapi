@@ -72,6 +72,7 @@ struct AssistantDraftComposer: View {
     }
 
     private var placeholderText: String {
+        if let studioPlaceholder = draft.studioDraft?.placeholder { return studioPlaceholder }
         if let custom = draft.scene?.placeholder { return custom }
         #if !targetEnvironment(macCatalyst)
         if !textFocused && voice.isAvailable && draft.allocatedSessionID == nil {
